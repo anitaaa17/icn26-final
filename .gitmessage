@@ -1,0 +1,12 @@
+# <type>(<scope>): <subject>   # 72 字元內，英文祈使句，句尾不加句號
+#
+# * 做了什麼，一條一件事
+# * 為什麼這樣改（選填）
+#
+# footer（選填）：
+#   Co-Authored-By: <模型> <noreply@anthropic.com>
+#
+# type:  feat fix docs refactor test chore build
+# scope: server client protocol game ui report repo
+#
+# 規則見 docs/PROCESS.md

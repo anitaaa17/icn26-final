@@ -1,0 +1,34 @@
+name: Process Check
+
+# 依 docs/PROCESS.md 檢查每個 PR：branch 名稱、Closes #N、commit 格式，
+# 以及是否有作者以外的組員 Approve。兩個 check 都綠燈才 merge。
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  process-check:
+    name: process-check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 .github/scripts/process_check.py
+
+  review-check:
+    name: review-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/process_check.py --reviews-only
