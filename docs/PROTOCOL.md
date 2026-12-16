@@ -1,6 +1,6 @@
 # 應用層協定規格
 
-> 初稿 v1（2026/12/16）。需求來源見 [`REQUIREMENTS.md`](REQUIREMENTS.md)。
+> 初稿 v2（2026/12/16）：7×7 盤面、5 艘船、不可相鄰。需求來源見 [`REQUIREMENTS.md`](REQUIREMENTS.md)。
 > 之後任何改到訊息格式的 PR，都要同時更新這份文件。
 
 ## 1. 傳輸層
@@ -41,28 +41,30 @@
 
 | `type` | 誰送 | 欄位 | 說明 |
 | --- | --- | --- | --- |
-| `READY` | 雙方 | `seq`, `rules`, `commits`（64 個 hex 字串） | 擺船完成，送出每一格的承諾 |
-| `FIRE` | 攻擊方 | `seq`, `cell`（0–63） | 開火 |
-| `REPLY` | 防守方 | `seq`, `cell`, `value`（0–4）, `nonce`（32 字元 hex） | 公開被打的那一格 |
-| `REVEAL_ALL` | 雙方 | `seq`, `values`（64 個整數）, `nonces`（64 個 hex） | 勝負已分後公開整個盤面 |
+| `READY` | 雙方 | `seq`, `rules`, `commits`（49 個 hex 字串） | 擺船完成，送出每一格的承諾 |
+| `FIRE` | 攻擊方 | `seq`, `cell`（0–48） | 開火 |
+| `REPLY` | 防守方 | `seq`, `cell`, `value`（0–5）, `nonce`（32 字元 hex） | 公開被打的那一格 |
+| `REVEAL_ALL` | 雙方 | `seq`, `values`（49 個整數）, `nonces`（49 個 hex） | 勝負已分後公開整個盤面 |
 | `FORFEIT` | 任一方 | `seq`, `reason`（`quit` / `timeout` / `cheat`）, `detail` | 認輸，或宣告對方逾時、作弊 |
 
 - `READY` 的順序不限，雙方都送出後 `seq` 才繼續往下算；兩則 `READY` 固定使用 `seq` 0（seat 0）和 1（seat 1）。
-- `rules` 是規則版本字串（目前為 `bs-8x8-v1`），雙方不一致就中止對局。
+- `rules` 是規則版本字串（目前為 `bs-7x7-v2`），雙方不一致就中止對局。
 
 ## 3. 承諾與驗證
 
+這裡的 commit／reveal 是密碼學的 commitment scheme（承諾方案），和 git commit 無關。它要同時做到 hiding（看承諾值猜不出內容）和 binding（送出後不能改口），說明見 `REQUIREMENTS.md` 第 2 節。
+
 ### 3.1 產生承諾（擺船後）
 
-對每一格 `i`（0–63，列優先：`A1`=0、`B1`=1 … `H8`=63）：
+對每一格 `i`（0–48，列優先：`A1`=0、`B1`=1 … `G1`=6、`A2`=7 … `G7`=48）：
 
 ```
-value_i  = 0（水域）或 1–4（船編號）
+value_i  = 0（水域）或 1–5（船編號）
 nonce_i  = 16 bytes 隨機值（secrets.token_bytes），以 hex 表示
 commit_i = SHA256( f"{match_id}|{seat}|{i}|{value_i}|{nonce_i}" ).hexdigest()
 ```
 
-- 每一格都要有**獨立的亂數**。如果不加亂數，每格只有 5 種可能，對手直接窮舉雜湊就知道船在哪。
+- 每一格都要有**獨立的亂數**。如果不加亂數，每格只有 6 種可能，對手直接窮舉雜湊就知道船在哪。
 - 雜湊內容包含 `match_id` 和 `seat`，避免把別局或對方的承諾拿來重用。
 
 ### 3.2 每一槍的驗證（攻擊方）
@@ -71,16 +73,16 @@ commit_i = SHA256( f"{match_id}|{seat}|{i}|{value_i}|{nonce_i}" ).hexdigest()
 
 1. `cell` 等於自己剛剛開火的格子
 2. `SHA256(f"{match_id}|{對方 seat}|{cell}|{value}|{nonce}")` 等於對方 `READY` 裡的 `commits[cell]`
-3. `value` 在 0–4 之間
+3. `value` 在 0–5 之間
 4. 同一個船編號被打中的次數不超過該船的長度
 
 ### 3.3 結束時的驗證（雙方）
 
-勝負已分（某一方的 11 格都被打中）後，雙方各送一次 `REVEAL_ALL`，接收方檢查：
+勝負已分（某一方的 15 格都被打中）後，雙方各送一次 `REVEAL_ALL`，接收方檢查：
 
-1. 64 格全部對得上承諾
+1. 49 格全部對得上承諾
 2. 先前 `REPLY` 公開過的格子，內容與 `REVEAL_ALL` 一致
-3. 船隊合法：編號 1–4 各自剛好 4、3、2、2 格，排成水平或垂直的一直線、互不重疊
+3. 船隊合法：編號 1–5 各自剛好 5、4、3、2、1 格，排成水平或垂直的一直線、互不重疊，且任兩艘船不相鄰（含斜角）
 
 失敗就把結果改判為違規方輸。
 
@@ -99,7 +101,7 @@ CONNECTING ──WELCOME──▶ WAITING ──MATCHED──▶ PLACING ──�
                         │                          ▲                     │
                         │                          └──── 打到船（對方再射）─┘
                         ▼                                    
-             任一方 11 格全中 ──▶ REVEALING ──雙方 REVEAL_ALL 驗證完──▶ GAME_OVER
+             任一方 15 格全中 ──▶ REVEALING ──雙方 REVEAL_ALL 驗證完──▶ GAME_OVER
 ```
 
 任何狀態收到 `OPPONENT_LEFT`、`FORFEIT`，或驗證失敗、逾時，都直接進入 `GAME_OVER`。
