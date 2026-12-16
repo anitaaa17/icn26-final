@@ -27,15 +27,29 @@
 | --- | --- | --- | --- |
 | C→S | `HELLO` | `name`（1–16 字）, `version`（目前為 `1`） | 連線後第一則訊息 |
 | S→C | `WELCOME` | `player_id` | |
-| S→C | `MATCHED` | `match_id`, `seat`（0 或 1）, `opponent` | 配對成功；`seat 0` 先攻 |
+| S→C | `MATCHED` | `match_id`, `seat`（0 或 1）, `opponent`, `rematch`（布林） | 配對成功或再來一局成立；`seat 0` 先攻 |
 | C→S | `RELAY` | `body`（遊戲訊息物件） | 請 server 轉給同一局的對手 |
 | S→C | `RELAY` | `body` | 對手送來的遊戲訊息，server 不修改 |
 | S→C | `OPPONENT_LEFT` | `reason`（`disconnect`） | 對手斷線 |
 | 雙向 | `PING` | `t`（送出時間，毫秒） | 每 10 秒一次 |
 | 雙向 | `PONG` | `t`（原樣送回） | 收到 PING 後立刻回覆；30 秒沒收到任何訊息就視為斷線 |
 | S→C | `ERROR` | `code`, `message` | 例如版本不符、尚未配對就送 RELAY |
+| C→S | `REMATCH` | `match_id` | 對局結束後，表示想再來一局 |
+| C→S | `REMATCH_DECLINE` | `match_id` | 不再來，之後關閉連線 |
+| S→C | `REMATCH_CANCELLED` | `reason`（`declined` / `timeout` / `disconnect`） | 再來一局不成立，server 隨後關閉連線 |
 
-### 2.2 Client ↔ Client（遊戲訊息，放在 `RELAY.body` 裡）
+### 2.2 再來一局
+
+- Client 只在自己的狀態是 `GAME_OVER` 時才送 `REMATCH`。Server 不解讀遊戲內容，不判斷一局是否真的結束。
+- Server 收到同一局**第一個** `REMATCH` 時開始倒數 30 秒：
+  - 30 秒內兩邊都送了 `REMATCH`：server 送新的 `MATCHED{rematch: true}` 給雙方。
+  - 任一方送 `REMATCH_DECLINE`、斷線，或時間到：server 送 `REMATCH_CANCELLED` 給還在線的一方，然後關閉兩邊的連線。
+- 新的 `MATCHED` 規定：
+  - **`match_id` 一定是新的**，由 server 用 `secrets.token_hex(8)` 產生。每一格的承諾值都包含 `match_id`，換新的才能確保上一局公開過的格子與亂數，不能拿到新局重複使用。
+  - **座位對調**：上一局的 seat 1 變成 seat 0，所以這局換他先攻。
+  - 雙方重新擺船、送出全新的 `READY`，遊戲訊息的 `seq` 從 0 重新開始。
+
+### 2.3 Client ↔ Client（遊戲訊息，放在 `RELAY.body` 裡）
 
 每則遊戲訊息都有 `seq`：從 0 開始，**由雙方共用**的遞增序號。下一則訊息（不論誰送）的 `seq` 都是上一則加 1。
 
@@ -106,10 +120,24 @@ CONNECTING ──WELCOME──▶ WAITING ──MATCHED──▶ PLACING ──�
 
 任何狀態收到 `OPPONENT_LEFT`、`FORFEIT`，或驗證失敗、逾時，都直接進入 `GAME_OVER`。
 
+```
+GAME_OVER ──送出 REMATCH──▶ WAIT_REMATCH ──收到 MATCHED{rematch}──▶ PLACING（新的一局）
+    │                          │
+    │ 送出 REMATCH_DECLINE      │ 收到 REMATCH_CANCELLED
+    ▼                          ▼
+  CLOSED ◀─────────────────────┘
+```
+
+收到 `OPPONENT_LEFT` 後就不能再來一局，直接 `CLOSED`。
+
 ### 4.2 Server（每個連線）
 
 ```
-WAIT_HELLO ──HELLO──▶ IN_QUEUE ──配對成功──▶ IN_MATCH ──斷線或對局結束──▶ CLOSED
+WAIT_HELLO ──HELLO──▶ IN_QUEUE ──配對成功──▶ IN_MATCH ──斷線或 REMATCH_DECLINE──▶ CLOSED
+                                              │  ▲
+                       雙方 30 秒內都送 REMATCH  │  │ 送出新的 MATCHED（新 match_id、座位對調）
+                                              └──┘
+                            只有一方送 REMATCH，30 秒到 ──▶ REMATCH_CANCELLED ──▶ CLOSED
 ```
 
 ## 5. 範例：一槍打中後再射一槍
