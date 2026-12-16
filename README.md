@@ -23,7 +23,7 @@ Introduction to Computer Networks（2026 秋），socket programming 期末專�
 | GitHub CLI `gh`（選用） | 看團隊看板 `scripts/board.py` | `gh --version` |
 
 - Windows 上如果輸入 `python` 會跳出 Microsoft Store，可以改用 `py`，例如 `py -m pytest`。
-- 產生 TLS 憑證需要 `openssl`。Windows 安裝 Git for Windows 時會一起裝好，在 Git Bash 裡就能用。
+- 產生 TLS 憑證需要 `openssl`。Windows 上 Git for Windows 有附一個，`scripts/gen_cert.py` 會自動找到，在 cmd、PowerShell、Git Bash 都能用。
 
 ### 把 repo 抓到自己電腦
 
