@@ -1,0 +1,228 @@
+import importlib.util
+import json
+import pathlib
+import shutil
+import socket
+import ssl
+import threading
+import time
+
+import pytest
+
+import echo_demo
+import netproto
+from netproto import HEADER, MAX_MSG, ConnectionClosed, FrameDecoder, ProtocolError
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("gen_cert", ROOT / "scripts" / "gen_cert.py")
+gen_cert = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gen_cert)
+
+
+@pytest.fixture
+def pair():
+    a, b = socket.socketpair()
+    a.settimeout(5)
+    b.settimeout(5)
+    yield a, b
+    a.close()
+    b.close()
+
+
+def raw(payload: bytes) -> bytes:
+    return HEADER.pack(len(payload)) + payload
+
+
+# ---------- 基本收發 ----------
+
+def test_roundtrip_keeps_unicode(pair):
+    a, b = pair
+    msg = {"type": "HELLO", "name": "海戰棋玩家", "version": 1}
+    netproto.send_msg(a, msg)
+    assert netproto.recv_msg(b) == msg
+
+
+def test_wire_format_is_length_prefix_plus_utf8_json():
+    data = netproto.encode({"type": "PING", "t": 1})
+    (n,) = HEADER.unpack(data[:4])
+    assert n == len(data) - 4
+    assert json.loads(data[4:].decode("utf-8")) == {"type": "PING", "t": 1}
+
+
+# ---------- 半則訊息 ----------
+
+def test_recv_waits_for_half_message(pair):
+    a, b = pair
+    data = netproto.encode({"type": "FIRE", "seq": 3, "cell": 24})
+
+    def dribble():  # 一次只送 1 byte，模擬 recv() 只拿到一部分
+        for i in range(len(data)):
+            a.send(data[i:i + 1])
+            time.sleep(0.001)
+
+    t = threading.Thread(target=dribble)
+    t.start()
+    assert netproto.recv_msg(b) == {"type": "FIRE", "seq": 3, "cell": 24}
+    t.join()
+
+
+def test_decoder_byte_by_byte():
+    d = FrameDecoder()
+    data = netproto.encode({"type": "A"})
+    got = []
+    for i in range(len(data)):
+        got += d.feed(data[i:i + 1])
+        if i < len(data) - 1:
+            assert got == []
+    assert got == [{"type": "A"}]
+    assert d.pending == 0
+
+
+# ---------- 多則黏在一起 ----------
+
+def test_recv_splits_messages_sent_together(pair):
+    a, b = pair
+    msgs = [{"type": "A", "i": i} for i in range(3)]
+    a.sendall(b"".join(netproto.encode(m) for m in msgs))  # 一次送出三則
+    assert [netproto.recv_msg(b) for _ in msgs] == msgs
+
+
+def test_decoder_multiple_and_trailing_half():
+    d = FrameDecoder()
+    second = netproto.encode({"type": "B"})
+    got = d.feed(netproto.encode({"type": "A"}) + second[:5])
+    assert got == [{"type": "A"}]
+    assert d.pending == 5
+    assert d.feed(second[5:]) == [{"type": "B"}]
+
+
+# ---------- 超大訊息 ----------
+
+def test_recv_rejects_oversized_length(pair):
+    a, b = pair
+    a.sendall(HEADER.pack(MAX_MSG + 1))  # 只送長度就該被拒，不用等內容
+    with pytest.raises(ProtocolError, match="too large"):
+        netproto.recv_msg(b)
+
+
+def test_decoder_rejects_oversized_length():
+    with pytest.raises(ProtocolError, match="too large"):
+        FrameDecoder().feed(HEADER.pack(MAX_MSG + 1))
+
+
+def test_send_rejects_oversized_message():
+    with pytest.raises(ProtocolError, match="too large"):
+        netproto.encode({"type": "X", "pad": "a" * MAX_MSG})
+
+
+def test_exactly_max_size_is_allowed(pair):
+    a, b = pair
+    base = len(json.dumps({"type": "X", "pad": ""}, separators=(",", ":")))
+    msg = {"type": "X", "pad": "a" * (MAX_MSG - base)}
+    assert len(netproto.encode(msg)) == 4 + MAX_MSG
+    t = threading.Thread(target=netproto.send_msg, args=(a, msg))
+    t.start()
+    assert netproto.recv_msg(b) == msg
+    t.join()
+
+
+# ---------- 格式錯誤 ----------
+
+@pytest.mark.parametrize("payload, why", [
+    (b"{not json", "invalid JSON"),
+    (b"\xff\xfe", "invalid JSON"),          # 不是 UTF-8
+    (b'{"seq": 1}', "no 'type'"),
+    (b'{"type": 5}', "no 'type'"),
+    (b'{"type": ""}', "no 'type'"),
+    (b'["type"]', "JSON object"),
+])
+def test_recv_rejects_malformed(pair, payload, why):
+    a, b = pair
+    a.sendall(raw(payload))
+    with pytest.raises(ProtocolError, match=why):
+        netproto.recv_msg(b)
+
+
+def test_send_rejects_missing_type():
+    with pytest.raises(ProtocolError):
+        netproto.encode({"seq": 1})
+
+
+# ---------- 連線關閉 ----------
+
+def test_close_between_messages(pair):
+    a, b = pair
+    a.close()
+    with pytest.raises(ConnectionClosed) as e:
+        netproto.recv_msg(b)
+    assert e.value.partial is False
+
+
+def test_close_in_middle_of_message(pair):
+    a, b = pair
+    a.sendall(netproto.encode({"type": "A"})[:6])
+    a.close()
+    with pytest.raises(ConnectionClosed) as e:
+        netproto.recv_msg(b)
+    assert e.value.partial is True
+
+
+# ---------- TLS echo ----------
+
+needs_openssl = pytest.mark.skipif(shutil.which("openssl") is None, reason="需要 openssl 產生憑證")
+
+
+@pytest.fixture(scope="module")
+def certs(tmp_path_factory):
+    return gen_cert.gen_cert(tmp_path_factory.mktemp("certs"))
+
+
+def run_echo_server(ctx):
+    lsock = netproto.listen("127.0.0.1", 0)
+    stop = threading.Event()
+    t = threading.Thread(target=echo_demo.serve, args=(lsock, ctx, stop), daemon=True)
+    t.start()
+
+    def shutdown():
+        stop.set()
+        lsock.close()
+
+    return lsock.getsockname()[1], shutdown
+
+
+@needs_openssl
+def test_tls_echo_roundtrip(certs):
+    cert, key = certs
+    port, shutdown = run_echo_server(netproto.server_context(cert, key))
+    try:
+        with netproto.connect("127.0.0.1", port, cafile=cert) as sock:
+            assert isinstance(sock, ssl.SSLSocket)
+            for text in ["第一則", "第二則"]:
+                netproto.send_msg(sock, {"type": "SAY", "text": text})
+                assert netproto.recv_msg(sock) == {
+                    "type": "ECHO", "body": {"type": "SAY", "text": text}}
+    finally:
+        shutdown()
+
+
+@needs_openssl
+def test_client_rejects_server_with_other_cert(certs, tmp_path):
+    cert, key = certs
+    other_cert, _ = gen_cert.gen_cert(tmp_path / "other")  # 冒充者的憑證
+    port, shutdown = run_echo_server(netproto.server_context(cert, key))
+    try:
+        with pytest.raises(ssl.SSLCertVerificationError):
+            netproto.connect("127.0.0.1", port, cafile=other_cert)
+    finally:
+        shutdown()
+
+
+def test_no_tls_echo_roundtrip():
+    port, shutdown = run_echo_server(None)
+    try:
+        with netproto.connect("127.0.0.1", port, tls=False) as sock:
+            assert not isinstance(sock, ssl.SSLSocket)
+            netproto.send_msg(sock, {"type": "SAY", "text": "明文"})
+            assert netproto.recv_msg(sock)["body"]["text"] == "明文"
+    finally:
+        shutdown()

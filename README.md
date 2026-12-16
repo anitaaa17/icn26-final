@@ -8,7 +8,22 @@ Introduction to Computer Networks（2026 秋），socket programming 期末專�
 
 > MVP 完成後補上：安裝、啟動 server、啟動 client 的指令。
 
-需要 Python 3.10 以上。
+需要 Python 3.10 以上，以及 `openssl` 指令（產生憑證用；Windows 裝 Git for Windows 就有）。
+
+第一次先產生 server 的自簽憑證（`certs/` 不會被 commit）：
+
+```
+python scripts/gen_cert.py
+```
+
+確認 TLS 連線正常（兩個終端機）：
+
+```
+python src/echo_demo.py server
+python src/echo_demo.py client 你好
+```
+
+client 用 `certs/server.crt` 驗證 server。在不同電腦上 demo 時，把 `server.crt`（不是 `.key`）複製到 client 那台。
 
 ## 開始參與
 
