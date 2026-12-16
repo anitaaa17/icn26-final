@@ -1,7 +1,6 @@
 import importlib.util
 import json
 import pathlib
-import shutil
 import socket
 import ssl
 import threading
@@ -169,7 +168,7 @@ def test_close_in_middle_of_message(pair):
 
 # ---------- TLS echo ----------
 
-needs_openssl = pytest.mark.skipif(shutil.which("openssl") is None, reason="需要 openssl 產生憑證")
+needs_openssl = pytest.mark.skipif(gen_cert.find_openssl() is None, reason="需要 openssl 產生憑證")
 
 
 @pytest.fixture(scope="module")
@@ -226,3 +225,41 @@ def test_no_tls_echo_roundtrip():
             assert netproto.recv_msg(sock)["body"]["text"] == "明文"
     finally:
         shutdown()
+
+
+# ---------- 找 openssl ----------
+
+def fake_which(found):
+    return lambda name: found.get(name)
+
+
+def test_find_openssl_prefers_path():
+    which = fake_which({"openssl": "/usr/bin/openssl", "git": None})
+    assert gen_cert.find_openssl(which, environ={}, windows=True) == "/usr/bin/openssl"
+
+
+def test_find_openssl_uses_git_install_on_windows(tmp_path):
+    git_root = tmp_path / "Git"
+    (git_root / "cmd").mkdir(parents=True)
+    (git_root / "cmd" / "git.exe").touch()
+    (git_root / "usr" / "bin").mkdir(parents=True)
+    (git_root / "usr" / "bin" / "openssl.exe").touch()
+    (git_root / "ucrt64" / "bin").mkdir(parents=True)
+    (git_root / "ucrt64" / "bin" / "openssl.exe").touch()
+
+    which = fake_which({"git": str(git_root / "cmd" / "git.exe")})  # PATH 上只有 git，沒有 openssl
+    found = gen_cert.find_openssl(which, environ={}, windows=True)
+    assert pathlib.Path(found) == (git_root / "ucrt64" / "bin" / "openssl.exe").resolve()
+
+
+def test_find_openssl_uses_program_files(tmp_path):
+    (tmp_path / "Git" / "usr" / "bin").mkdir(parents=True)
+    (tmp_path / "Git" / "usr" / "bin" / "openssl.exe").touch()
+    found = gen_cert.find_openssl(fake_which({}), environ={"ProgramFiles": str(tmp_path)}, windows=True)
+    assert pathlib.Path(found) == tmp_path / "Git" / "usr" / "bin" / "openssl.exe"
+
+
+def test_find_openssl_not_found(tmp_path):
+    assert gen_cert.find_openssl(fake_which({}), environ={"ProgramFiles": str(tmp_path)},
+                                 windows=True) is None
+    assert gen_cert.find_openssl(fake_which({}), environ={}, windows=False) is None
