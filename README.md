@@ -2,7 +2,17 @@
 
 Introduction to Computer Networks（2026 秋），socket programming 期末專題。
 
-> 題目與分工確定後更新這一段。
+## 我們在做什麼
+
+**兩人連線對戰的海戰棋**。在 7×7 的海面上各自擺 5 艘船，輪流開砲，先把對方的船全部擊沉的人獲勝。
+
+這個專題的重點在網路，不在遊戲本身：
+
+- **連線加密**：連線走 TCP，外層包 TLS。demo 時可以加上 `--no-tls` 關掉加密，用 Wireshark 比較加密前後封包的差別。
+- **Server 只負責配對和轉發**：它不看、也不判斷遊戲內容，勝負由雙方的 client 自己算。
+- **防作弊**：開局時，雙方先替每一格送出「承諾值」（雜湊），之後每被打一格就公開那一格。這樣對手沒辦法謊報「沒打中」，也沒辦法偷偷移動船。
+
+詳細的玩法、規則和需求在 [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)，訊息格式在 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
 
 ## 怎麼跑
 
@@ -13,6 +23,8 @@ Introduction to Computer Networks（2026 秋），socket programming 期末專�
 ## 開始參與
 
 以下是參與這個專案的一種方式，可以照自己習慣調整。流程規則的完整版在 [`docs/PROCESS.md`](docs/PROCESS.md)。
+
+> **有在用 AI agent 的話**（Claude Code、Codex、Cursor 等）：可以把 [`AGENTS.md`](AGENTS.md) 整份餵給它，或叫它先讀這個檔案。裡面整理了專案在做什麼、架構、技術限制，以及 branch／commit／PR 的規則，agent 讀完就能照團隊規則工作。
 
 ### 需要的工具
 
@@ -56,8 +68,10 @@ python -m pytest -q
 ### 找可以做的事
 
 - **看有哪些 story**：[還沒人認領的 story](../../issues?q=is%3Aopen+label%3Astory+no%3Aassignee)。每張都有目標、驗收條件和依賴，「需要先完成」寫「無」的可以直接開始。
-- **看大家的進度**：執行 `python scripts/board.py`，可以看到誰在做哪張、哪幾張可以拿、哪幾張還在等前置。
-- **認領**：在 issue 右邊的 Assignees 按「Assign yourself」。想放掉的話，按齒輪取消勾選就好。
+- **看大家的進度**：
+  - [團隊看板](https://github.com/users/anitaaa17/projects/2)：網頁上直接看，每張卡在哪一欄（待辦／進行中／待 review／完成）、誰認領。
+  - `python scripts/board.py`：在終端機看每張卡被認領多久、哪張超過 24 小時沒動、哪張還在等前置。
+- **認領**：在 issue 右邊的 Assignees 按「Assign yourself」，再到團隊看板把那張卡拖到「進行中」。想放掉的話，按齒輪取消勾選，卡拖回「待辦」。
 - **開工到開 PR**：branch 命名、commit 格式和 PR 範本，都寫在 [`docs/PROCESS.md`](docs/PROCESS.md) 的「一張 story 怎麼做完」。
 
 ### 幫忙 review
@@ -87,6 +101,7 @@ review 不用寫程式，也是很實在的貢獻。每個 PR 都要有作者以
 
 | 路徑 | 內容 |
 | --- | --- |
+| `AGENTS.md` | 給 AI agent 讀的專案說明 |
 | `src/` | 程式碼 |
 | `tests/` | 自動測試（`python -m pytest`） |
 | `docs/PROCESS.md` | 團隊流程 |
