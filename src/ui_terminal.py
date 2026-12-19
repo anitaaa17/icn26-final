@@ -223,18 +223,26 @@ def _board_from_placements(placements: list[tuple], size: int = BOARD_SIZE) -> l
     return board
 
 
-def ask_fire(fired: set[int], size: int = BOARD_SIZE, *,
+def ask_fire(fired: set[int], size: int = BOARD_SIZE, *, frame_fn=None,
              input_fn=input, output_fn=print) -> int:
-    """問開火座標（U-3）：格式錯或打過的格子會提示重新輸入，回傳合法的格子索引。"""
+    """問開火座標（U-3）：格式錯或打過的格子會提示重新輸入，回傳合法的格子索引。
+
+    frame_fn：全螢幕模式下提供目前畫面——每次錯誤重畫一幀＋單行提示，
+    同時最多一個提示、不堆串；非全螢幕照舊只印錯誤一行。
+    """
     while True:
         line = input_fn("開火 > ").strip()
         cell = parse_coord(line, size)
         if cell is None:
-            output_fn(f"看不懂「{line}」，請輸入像 C5 這樣（欄 A–G＋列 1–{size}）")
+            msg = f"看不懂「{line}」，請輸入像 C5 這樣（欄 A–G＋列 1–{size}）"
         elif cell in fired:
-            output_fn(f"{line.strip().upper()} 已經打過了，換一格")
+            msg = f"{line.strip().upper()} 已經打過了，換一格"
         else:
             return cell
+        if _screen and frame_fn is not None:
+            output_fn(_refresh(frame_fn() + f"\n{msg}"))
+        else:
+            output_fn(msg)
 
 
 def init_output() -> None:
@@ -286,7 +294,16 @@ def exit_screen() -> None:
 
 
 def _refresh(text: str) -> str:
-    """全螢幕模式：清屏＋游標歸位再畫（自動刷新不洗版）；否則原樣逐行 print。"""
+    """全螢幕模式：清屏＋游標歸位、上下補空白填滿一頁再畫（換頁式刷新不洗版）。
+
+    非全螢幕模式原樣逐行 print。
+    """
     if _screen:
-        return "\033[2J\033[H" + text
+        try:
+            rows = os.get_terminal_size().lines
+        except OSError:
+            rows = 24
+        lines = ["", *text.splitlines()]                      # 頂部留一列空白
+        lines += [""] * max(0, rows - len(lines) - 1)         # 底部補滿（留一行給輸入）
+        return "\033[2J\033[H" + "\n".join(lines)
     return text
