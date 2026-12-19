@@ -164,4 +164,5 @@ def test_refresh_prefixes_when_screen_mode(monkeypatch):
 
 
 def test_refresh_passes_through_by_default():
-    assert ui._refresh("plain text") == "plain text"
+    # 非全螢幕模式：前面補一個換行跟上一個輸入隔開
+    assert ui._refresh("plain text") == "\nplain text"

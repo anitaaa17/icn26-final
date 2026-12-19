@@ -11,6 +11,7 @@ S03 的 config/rules merge 之後會自動改用它們的數值（try/except 先
 
 import os
 import sys
+import unicodedata
 
 # S03 merge 後會自動改用 config 的數值；merge 前用同值的 fallback，畫面照常能跑
 try:
@@ -293,17 +294,24 @@ def exit_screen() -> None:
         _screen = False
 
 
-def _refresh(text: str) -> str:
-    """全螢幕模式：清屏＋游標歸位、上下補空白填滿一頁再畫（換頁式刷新不洗版）。
+def _display_width(text: str) -> int:
+    """一行文字的終端機顯示寬度（中文等寬字元算 2 格），補空白時用。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
-    非全螢幕模式原樣逐行 print。
+
+def _refresh(text: str) -> str:
+    """全螢幕模式：清屏＋游標歸位、每行補滿寬度、上下補空白填滿一頁（換頁式刷新不洗版）。
+
+    每幀都重新讀視窗大小（os.get_terminal_size）——拉動視窗後的下一幀自動配合新版面。
+    非全螢幕模式在前面補一個換行，讓上一個輸入和下一幀的文字不會黏在同一行。
     """
     if _screen:
         try:
-            rows = os.get_terminal_size().lines
+            cols, rows = os.get_terminal_size()
         except OSError:
-            rows = 24
+            cols, rows = 80, 24
         lines = ["", *text.splitlines()]                      # 頂部留一列空白
+        lines = [ln + " " * max(0, cols - _display_width(ln)) for ln in lines]  # 每行補滿寬度
         lines += [""] * max(0, rows - len(lines) - 1)         # 底部補滿（留一行給輸入）
         return "\033[2J\033[H" + "\n".join(lines)
-    return text
+    return "\n" + text   # 逐行 print：跟上一個輸入的提示隔開
