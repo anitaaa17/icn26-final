@@ -9,6 +9,7 @@ S06 的 client 把真實狀態餵進 render_*，把 ask_* 的回傳值送去 ser
 S03 的 config/rules merge 之後會自動改用它們的數值（try/except 先留退路）。
 """
 
+import os
 import sys
 
 # S03 merge 後會自動改用 config 的數值；merge 前用同值的 fallback，畫面照常能跑
@@ -169,9 +170,11 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
     placements: list[tuple] = []
     taken: set[int] = set()
     todo = list(remaining)
+    msg = ""
     while todo:
         sid = todo[0]
-        output_fn(render_placement(_board_from_placements(placements, size), todo, size))
+        frame = render_placement(_board_from_placements(placements, size), todo, size)
+        output_fn(_refresh(frame + (f"\n{msg}" if msg else "")))
         line = input_fn(f"擺 {sid} 號艦（{sid} 格）：輸入起點與方向，例如 B3 H（橫）/ V（直），或輸入 R 隨機擺放 > ").strip()
         if line.upper() == "R":
             return None
@@ -180,15 +183,16 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
         direction = parts[1].upper() if len(parts) > 1 else ""
         cells = ship_cells(start, sid, direction == "H", size) if start is not None and direction in ("H", "V") else None
         if cells is None:
-            output_fn(f"看不懂「{line}」，請輸入像 B3 H（起點＋H 橫放/V 直放）")
+            msg = f"看不懂「{line}」，請輸入像 B3 H（起點＋H 橫放/V 直放）"
             continue
         bad = _placement_error(cells, taken, size, validate)
         if bad:
-            output_fn(f"{bad}，重新輸入")
+            msg = f"{bad}，重新輸入"
             continue
         placements.append((sid, start, direction == "H"))
         taken.update(cells)
         todo.pop(0)
+        msg = ""
     return placements
 
 
@@ -241,3 +245,48 @@ def init_output() -> None:
                 stream.reconfigure(encoding="utf-8")
             except (ValueError, OSError):
                 pass
+
+
+# ---------- 全螢幕自動刷新（加強版；非 tty 自動退回逐行 print） ----------
+
+_screen = False   # 全螢幕模式開關（由 init_screen 設定）
+
+
+def init_screen() -> bool:
+    """進入全螢幕模式（U-1 加強）：備用畫面緩衝區＋原地重畫，畫面不洗版。
+
+    不是 tty（測試/管線重定向）或舊終端不支援 VT 就回 False，
+    呼叫端照舊逐行 print，功能完全不受影響。
+    """
+    global _screen
+    if not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if not kernel32.SetConsoleMode(handle, mode.value | 0x0004):  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            return False
+    sys.stdout.write("\033[?1049h")  # 切到備用畫面（離開後原終端內容還在）
+    sys.stdout.flush()
+    _screen = True
+    return True
+
+
+def exit_screen() -> None:
+    """離開全螢幕模式，退回原終端內容、還原游標。"""
+    global _screen
+    if _screen:
+        sys.stdout.write("\033[?25h\033[?1049l")
+        sys.stdout.flush()
+        _screen = False
+
+
+def _refresh(text: str) -> str:
+    """全螢幕模式：清屏＋游標歸位再畫（自動刷新不洗版）；否則原樣逐行 print。"""
+    if _screen:
+        return "\033[2J\033[H" + text
+    return text

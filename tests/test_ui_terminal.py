@@ -147,3 +147,21 @@ def test_render_battle_layout_and_marks():
 
 def test_render_game_over():
     assert "遊戲結束" in ui.render_game_over("你贏了！")
+
+
+# ---------- 全螢幕自動刷新（加強版；非 tty 退回逐行 print） ----------
+
+def test_init_screen_falls_back_when_not_tty():
+    # pytest 捕捉輸出 → 不是 tty → 必須回 False 且不開全螢幕
+    assert ui.init_screen() is False
+    assert ui._screen is False
+
+
+def test_refresh_prefixes_when_screen_mode(monkeypatch):
+    monkeypatch.setattr(ui, "_screen", True)
+    assert ui._refresh("board").startswith("\033[2J\033[H")
+    assert "board" in ui._refresh("board")
+
+
+def test_refresh_passes_through_by_default():
+    assert ui._refresh("plain text") == "plain text"
