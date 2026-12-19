@@ -335,3 +335,72 @@ def test_shot_result_prints_coordinates():
     assert "cell='E5'" in text and "sunk_cells=['E5']" in text
     assert "water=['D4', 'E4', 'F4', 'D5', 'F5', 'D6', 'E6', 'F6']" in text
     assert r.water == [24, 25, 26, 31, 33, 38, 39, 40]   # 程式裡還是索引
+
+
+# ---------- S13：開火前擋下已知水域（~） ----------
+
+def idx(*coords):
+    return [to_index(c) for c in coords]
+
+
+def test_known_water_is_ring_of_sunk_ship():
+    g = Game()
+    assert g.known_water(1) == set()
+    g.apply_shot(0, to_index("E5"), 1)          # 擊沉 1 號潛艇
+    assert g.known_water(1) == set(idx("D4", "E4", "F4", "D5", "F5", "D6", "E6", "F6"))
+    assert g.known_water(0) == set()            # 另一邊的盤面不受影響
+
+
+def test_known_water_excludes_cells_already_fired():
+    g = Game()
+    g.apply_shot(0, to_index("D4"), 0)          # 先打到水，換 seat 1
+    g.apply_shot(1, to_index("A1"), 0)          # seat 1 打水，換回 seat 0
+    g.apply_shot(0, to_index("E5"), 1)          # 再擊沉潛艇
+    assert to_index("D4") not in g.known_water(1)
+    assert len(g.known_water(1)) == 7
+
+
+def test_hit_but_not_sunk_does_not_block_neighbors():
+    g = Game()
+    g.apply_shot(0, to_index("A5"), 2)          # 2 號船只打中 1 格，還沒沉
+    assert g.known_water(1) == set()
+    assert g.fire_problem(0, to_index("A4")) is None
+    assert g.fire_problem(0, to_index("B5")) is None
+
+
+def test_fire_problem_messages():
+    g = Game()
+    assert g.fire_problem(0, to_index("C3")) is None
+    g.apply_shot(0, to_index("E5"), 1)          # 擊沉，seat 0 再射
+    assert g.fire_problem(0, to_index("E5")) == "E5 已經打過了，換一格"
+    assert g.fire_problem(0, to_index("D4")) == "D4 在擊沉的船旁邊，一定是水域，換一格"
+    assert g.fire_problem(0, to_index("C3")) is None
+    assert g.fire_problem(1, to_index("C3")) == "還沒輪到你"
+
+
+@pytest.mark.parametrize("bad", [-1, 49, True, "A1", None])
+def test_fire_problem_out_of_range(bad):
+    assert Game().fire_problem(0, bad).startswith("格子超出範圍")
+
+
+def test_fire_problem_after_game_over():
+    g = Game()
+    board = build_example()                     # 3.4 的範例盤面，seat 0 把 15 格船全部打中
+    for cell, v in enumerate(board):
+        if v:
+            g.apply_shot(0, cell, v)
+    assert g.over
+    assert g.fire_problem(0, 0) == "對局已經結束"
+
+
+def test_opponent_firing_at_known_water_is_still_legal():
+    # 協定上打 ~ 的格子仍是合法的一槍：apply_shot 照常記錄、換人，不判違規
+    g = Game()
+    g.apply_shot(0, to_index("E5"), 1)
+    d4 = to_index("D4")
+    assert g.fire_problem(0, d4) is not None    # 我方輸入會被擋
+    assert g.can_fire(0, d4)                    # 但協定上合法
+    r = g.apply_shot(0, d4, 0)
+    assert (r.hit, r.next_turn) == (False, 1)
+    assert d4 not in g.known_water(1)
+    assert g.fire_problem(1, d4) is None        # seat 1 打的是 seat 0 的盤面，互不影響

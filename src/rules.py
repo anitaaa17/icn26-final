@@ -217,9 +217,43 @@ class Game:
         return sum(1 for v in self.revealed[seat].values() if v)
 
     def can_fire(self, shooter: int, cell: int) -> bool:
+        """協定上是不是合法的一槍（apply_shot 會不會接受）。打 `~` 的格子在協定上仍然合法。"""
         target = 1 - shooter
         return (not self.over and self.turn == shooter
                 and 0 <= cell < self.size * self.size and cell not in self.revealed[target])
+
+    def known_water(self, seat: int) -> set[int]:
+        """seat 的盤面上已知是水、但還沒被打過的格子：已擊沉的船周圍一圈（G-3a、U-1b）。
+
+        畫面上就是標成 `~` 的格子。
+        """
+        board = self.revealed[seat]
+        water: set[int] = set()
+        for ship, length in self.fleet.items():
+            cells = [c for c, v in board.items() if v == ship]
+            if len(cells) == length:
+                water.update(c for c in ring(cells, self.size) if c not in board)
+        return water
+
+    def fire_problem(self, shooter: int, cell: int) -> str | None:
+        """開火前的輸入檢查（U-3）：不能開火就回傳原因，可以開火回傳 None。
+
+        比 can_fire 多擋了 `~` 的格子：它一定是水，打下去只會浪費一回合。
+        這只是我方輸入時的檢查；對方真的打了 `~` 的格子，apply_shot 照常記錄，不判違規。
+        """
+        if self.over:
+            return "對局已經結束"
+        if shooter != self.turn:
+            return "還沒輪到你"
+        if not isinstance(cell, int) or isinstance(cell, bool) or not 0 <= cell < self.size * self.size:
+            return f"格子超出範圍：{cell!r}"
+        target = 1 - shooter
+        where = to_coord(cell, self.size)
+        if cell in self.revealed[target]:
+            return f"{where} 已經打過了，換一格"
+        if cell in self.known_water(target):
+            return f"{where} 在擊沉的船旁邊，一定是水域，換一格"
+        return None
 
     def apply_shot(self, shooter: int, cell: int, value: int) -> ShotResult:
         """記錄一槍：shooter 打對方的 cell，防守方回覆內容 value。
