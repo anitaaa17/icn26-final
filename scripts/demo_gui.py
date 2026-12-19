@@ -80,7 +80,13 @@ class Demo:
         if sid is None:
             self.win.flash("先選一艘船(上面按鈕),再點起點")
             return
-        cells = rules_mod.ship_cells(cell, sid, self.win.horizontal)
+        if sid not in remaining:   # 防殘留選取重複擺同一艘
+            self.win.flash("那艘已經擺好了,選別艘")
+            return
+        try:
+            cells = rules_mod.ship_cells(cell, sid, self.win.horizontal)
+        except rules_mod.PlacementError:
+            cells = None
         if not cells:
             self.win.flash("船超出盤面,換個起點或方向")
             return
@@ -95,7 +101,12 @@ class Demo:
             return
         self.placements.append((sid, cell, self.win.horizontal))
         if self._remaining():
+            # 自動選下一艘剩下的(大→小),避免殘留選取重複擺
+            self.win.selected = self._remaining()[0]
+            self.win._sync_buttons()
             self._show_placement("")
+        else:
+            self._start_battle()   # 擺完整隊:重繪+進對戰(高severity修)
 
     def _random_fleet(self) -> None:
         self.placements = []
@@ -114,7 +125,9 @@ class Demo:
 
     def _start_battle(self) -> None:
         self.my_board = self._board_from(self.placements)
-        self._show_battle("擺好了!輪到你開火")
+        self.note = ""
+        self.win.set_battle(self.my_board, self.own_shots, self.opp_sea,
+                            "擺好了!輪到你開火", my_turn=True)
 
     def _status(self, extra: str = "") -> str:
         turn = "輪到你開火" if self.game.turn == 0 else "等對手開火…"
@@ -135,17 +148,21 @@ class Demo:
         except rules_mod.RuleError:
             return
         if res.hit:
-            self.opp_sea[cell] = "sunk" if res.sunk else "hit"
+            if res.sunk:
+                for c in res.sunk_cells:   # 擊沉:整艘都標 sunk(不只擊中那格)
+                    self.opp_sea[c] = "sunk"
+            else:
+                self.opp_sea[cell] = "hit"
         else:
             self.opp_sea[cell] = "miss"
         for c in res.water:
             self.opp_sea.setdefault(c, "water")
         outcome = "擊沉!" if res.sunk else ("命中!再開一槍" if res.hit else "水域")
         if res.game_over:
-            self.win.game_over(self.game.winner == 0)
             self.win.set_battle(self.my_board, self.own_shots, self.opp_sea,
                                 self._status(f"你打 {rules_mod.to_coord(cell)} → {outcome}"),
                                 my_turn=False)
+            self.win.game_over(self.game.winner == 0)   # 勝利訊息最後寫,不被 set_battle 蓋掉
             return
         self.win.set_battle(self.my_board, self.own_shots, self.opp_sea,
                             self._status(f"你打 {rules_mod.to_coord(cell)} → {outcome}"),
@@ -186,7 +203,11 @@ class Demo:
 
 
 def main() -> None:
-    demo = Demo()
+    try:
+        demo = Demo()
+    except Exception as err:  # 進階掛了不影響原 UI:tk 起不來(無顯示等)就明說退出
+        print(f"(進階視窗 UI 起不來:{err};原 terminal 介面不受影響)")
+        raise SystemExit(1)
     demo.win.run()
 
 

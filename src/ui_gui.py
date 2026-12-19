@@ -60,13 +60,18 @@ def _pil_image(path: pathlib.Path, w: int, h: int, rotate: bool):
         return None
 
 
-def _photo_image(path: pathlib.Path, w: int, h: int):
-    """沒 Pillow 的退路:tk 原生讀 PNG 再整數縮放。失敗回 None。"""
+def _photo_image(path: pathlib.Path, w: int, h: int, rotate: bool = False):
+    """沒 Pillow 的退路:tk 原生讀 PNG 再整數縮放。需旋轉/會溢出格子時回 None(退色塊)。"""
     try:
         ph = tk.PhotoImage(file=str(path))
     except tk.TclError:
         return None
-    return ph.subsample(max(1, ph.width() // max(1, w)), max(1, ph.height() // max(1, h)))
+    if rotate:
+        return None   # tk 原生不能旋轉:直放船退回色塊,免得橫向 sprite 畫錯格
+    ph = ph.subsample(max(1, ph.width() // max(1, w)), max(1, ph.height() // max(1, h)))
+    if ph.width() > w + CELL // 2 or ph.height() > h + CELL // 2:
+        return None   # 整數縮放蓋到隔壁格:退回色塊
+    return ph
 
 
 def _load_image(path: pathlib.Path, w: int, h: int, rotate: bool = False):
@@ -74,7 +79,7 @@ def _load_image(path: pathlib.Path, w: int, h: int, rotate: bool = False):
     if not path.exists():
         return None
     img = _pil_image(path, w, h, rotate)
-    return img if img is not None else _photo_image(path, w, h)
+    return img if img is not None else _photo_image(path, w, h, rotate)
 
 
 class BattleWindow:
