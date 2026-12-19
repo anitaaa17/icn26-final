@@ -19,13 +19,19 @@ def demo_placement() -> None:
     print("=" * 46)
     # 模擬逐艘輸入，每擺一艘就把畫面印一次（U-1：邊擺邊更新）
     answers = iter(["A1 H", "G1 V", "A3 H", "A5 V", "E5 V"])
+    screens = []
     placements = ui.ask_placement(
         [5, 4, 3, 2, 1],
         input_fn=lambda _prompt: next(answers),
-        output_fn=lambda _text: None,  # demo 不重印中間過程，最後一起看
+        output_fn=screens.append,
     )
+    # 中間過程挑兩張：剛開始、擺到第 3 艘時，看得到盤面邊擺邊更新（U-1）
+    print("--- 剛進入擺船階段（還沒擺）---")
+    print(screens[0])
+    print("\n--- 擺到第 3 艘時 ---")
+    print(screens[2])
+    print("\n--- 五艘都擺完 ---")
     print(ui.render_placement(ui._board_from_placements(placements), [], ))
-    print(f"擺好的位置：{[(sid, ui.to_coord(start), '橫' if h else '直') for sid, start, h in placements]}")
 
 
 def demo_battle() -> None:
