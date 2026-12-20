@@ -88,7 +88,9 @@ S07 以後的 story（逾時與斷線、作弊示範、Bot 與壓力測試、tki
 
 ## 5. 技術限制
 
-- **Python 3.10 以上，只用標準函式庫**：`socket`、`ssl`、`hashlib`、`json`、`threading`、`secrets` 等。不要加第三方套件；唯一的例外是測試用的 `pytest`。
+- **Python 3.10 以上，只用標準函式庫**：`socket`、`ssl`、`hashlib`、`json`、`threading`、`secrets` 等。不要加第三方套件，例外只有兩個：
+  - 測試用的 `pytest`。
+  - 選做 GUI（S11）可以**選用** `Pillow` 處理圖片，但沒裝 Pillow 時也必須能正常執行（例如退回色塊）。網路、規則、承諾等核心程式不可以依賴它。
 - **測試**：用 `python -m pytest`，測試檔放在 `tests/test_*.py`。`tests/conftest.py` 已經把 `src/` 加進 import 路徑，所以測試裡可以直接 `import netproto`。
 - **TLS 測試要有 openssl**：`scripts/gen_cert.py` 會自動找 Git for Windows 附的 openssl。
 - **Windows**：如果輸入 `python` 會跳出 Microsoft Store，改用 `py`，例如 `py -m pytest -q`。
@@ -109,9 +111,9 @@ python src/echo_demo.py client 你好        # 另一個終端機
 
 1. **認領**：由人類組員在 issue 上按「Assign yourself」。agent 不要自己認領或取消認領。每人同時最多 1 張。
 2. **Branch**：從最新的 `main` 開，命名為 `<type>/<issue 編號>-<英文小寫用-連接>`，例如 `feat/5-rules-engine`。
-   - type 可以是 `feat` `fix` `docs` `chore` `test` `refactor`。
+   - type 可以是 `feat` `fix` `docs` `refactor` `test` `chore` `build`。
    - **不要直接 commit 或 push 到 `main`**，`main` 有 branch protection。
-3. **Commit**：格式是 `<type>(<scope>): <英文祈使句 subject>`。
+3. **Commit**：格式是 `<type>(<scope>): <英文祈使句 subject>`。commit subject 一律用英文；PR 標題不受這條限制，可以寫中文（見第 7 節）。
    - subject 72 字元內，句尾不加句號。
    - 用 AI 協助的 commit，最後一行加上 `Co-Authored-By: <模型名稱> <noreply@anthropic.com>`（非 Anthropic 的工具用 `Assisted-by: <工具>`）。
    - CI 會用 regex 檢查 commit 格式。
@@ -129,6 +131,6 @@ python src/echo_demo.py client 你好        # 另一個終端機
 
 ## 7. 寫作慣例
 
-- **語言**：文件、issue、PR 描述、程式註解用**繁體中文**。commit subject、程式識別字用**英文**。
+- **語言**：文件、issue、PR 描述、程式註解用**繁體中文**。commit subject、程式識別字用**英文**。PR 標題沿用 `<type>(<scope>): ` 開頭，後面可以寫中文，例如 `docs(repo): README 開始使用說明與 AGENTS.md`。
 - **檔案格式**：換行是 LF（`.gitattributes` 已設定），編碼是 UTF-8。
 - **大改動先問人**：要改遊戲規則、協定格式、或 story 的範圍時，先跟組員確認，不要自己決定。這些是全組共同的約定。

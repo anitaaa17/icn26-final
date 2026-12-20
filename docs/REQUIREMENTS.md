@@ -1,6 +1,6 @@
 # 需求文件：可驗證的連線海戰棋
 
-> 版本 1.5（2026/12/19）：標成 `~` 的格子不能開火，輸入時提示重新輸入（U-3）。1.4：船編號改成等於船的長度（1 號船 1 格 … 5 號船 5 格）。協定細節見 [`PROTOCOL.md`](PROTOCOL.md)，流程見 [`PROCESS.md`](PROCESS.md)。
+> 版本 1.6（2026/12/20）：N-1 加上例外，選做 GUI 可選用 Pillow。1.5：標成 `~` 的格子不能開火，輸入時提示重新輸入（U-3）。1.4：船編號改成等於船的長度（1 號船 1 格 … 5 號船 5 格）。協定細節見 [`PROTOCOL.md`](PROTOCOL.md)，流程見 [`PROCESS.md`](PROCESS.md)。
 > 需求編號（例如 `G-3`、`S-2`）會寫在 story 裡，方便對照「這張 story 在滿足哪一條需求」。
 
 ## 1. 目標
@@ -278,7 +278,7 @@
 
 | 編號 | 需求 |
 | --- | --- |
-| N-1 | Python 3.10 以上，**只用標準函式庫**（`socket`、`ssl`、`hashlib`、`json`、`threading` 等），測試用 `pytest` |
+| N-1 | Python 3.10 以上，**只用標準函式庫**（`socket`、`ssl`、`hashlib`、`json`、`threading` 等），測試用 `pytest`。例外：選做 GUI（U-5）可選用 `Pillow` 處理圖片，但沒裝時必須能退回不靠它的畫面，核心程式不可依賴 |
 | N-2 | Windows 和 macOS 都能執行；README 的步驟照做就能跑 |
 | N-3 | TLS 使用自簽憑證，client 預先存放 server 憑證來驗證；私鑰不進 repo，由腳本產生 |
 | N-4 | 提供 `--no-tls` 選項，只在 demo 時用來和 Wireshark 對比明文與加密的封包 |
