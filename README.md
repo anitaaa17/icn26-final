@@ -40,6 +40,6 @@ client 用 `certs/server.crt` 驗證 server。在不同電腦上 demo 時，把 
 | --- | --- |
 | `src/` | 程式碼 |
 | `tests/` | 自動測試（`python -m pytest`） |
+| `scripts/board.py` | 團隊看板：誰在做哪張 story、認領多久（`python scripts/board.py`） |
 | `docs/PROCESS.md` | 團隊流程 |
 | `docs/PROTOCOL.md` | 應用層協定規格 |
-| `docs/report/` | 期末報告與簡報 |
