@@ -91,8 +91,9 @@ class Demo:
             self.win.flash("船超出盤面,換個起點或方向")
             return
         taken: set[int] = set()
-        for start, other_sid, horizontal in self.placements:
-            taken.update(rules_mod.ship_cells(start, other_sid, horizontal))
+        for sid_done, start_done, horizontal_done in self.placements:
+            # placements 存 (船編號, 起點, 橫放)——start=起點格、length=船編號(船長)
+            taken.update(rules_mod.ship_cells(start_done, sid_done, horizontal_done))
         if any(c in taken for c in cells):
             self.win.flash("船疊在一起了,換個位置")
             return
