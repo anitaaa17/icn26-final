@@ -62,6 +62,7 @@
 | `FORFEIT` | 任一方 | `seq`, `reason`（`quit` / `timeout` / `cheat`）, `detail` | 認輸，或宣告對方逾時、作弊 |
 
 - `READY` 的順序不限，雙方都送出後 `seq` 才繼續往下算；兩則 `READY` 固定使用 `seq` 0（seat 0）和 1（seat 1）。
+- `REVEAL_ALL` 固定由 seat 0 先送出，seat 1 收到並處理後再送出自己的盤面。兩則訊息沿用共用遞增序號，避免雙方同時送出時使用相同的 `seq`。
 - `rules` 是規則版本字串（目前為 `bs-7x7-v3`），雙方不一致就中止對局。
 
 ## 3. 承諾與驗證
