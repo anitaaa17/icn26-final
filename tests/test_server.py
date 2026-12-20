@@ -186,7 +186,6 @@ def test_oversized_message_dropped_but_server_survives(srv):
 def test_three_matches_concurrent(srv):
     """同時 3 局互不影響（L-2/L-3）：三對各自 relay 互不干擾。"""
     pairs = []
-    pairs = []
     match_ids = set()
     for i in range(3):
         a = srv.client(f"甲{i}")
@@ -194,7 +193,6 @@ def test_three_matches_concurrent(srv):
         ma = a.recv()
         mb = b.recv()
         assert ma["type"] == "MATCHED" and mb["type"] == "MATCHED"
-        pairs.append((a, b))
         assert ma["match_id"] == mb["match_id"]
         match_ids.add(ma["match_id"])
         pairs.append((a, b))
@@ -204,3 +202,109 @@ def test_three_matches_concurrent(srv):
         a.send({"type": "RELAY", "body": body})
         got = b.recv()
         assert got["type"] == "RELAY" and got["body"] == body
+
+
+# ---------- 競態/壞連線的重現測試(同學 review 回報,2026-12-19) ----------
+
+
+class FakePlayer:
+    """只有 Lobby 會用到的欄位,send 直接記下來。"""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.alive = True
+        self.seat = -1
+        self.match_id = ""
+        self.opponent = None
+        self.got: list[dict] = []
+
+    def send(self, obj):
+        if self.alive:
+            self.got.append(obj)
+
+
+def test_waiting_player_leaves_while_being_matched(monkeypatch):
+    """先到的玩家剛好在「配對中」斷線:後到的玩家不能被配給一個已經斷線、又沒有通知的人。
+
+    做法:wait_or_match 產生 match_id(secrets.token_hex)時,模擬先到的玩家的 thread
+    正好在這時候斷線、呼叫 leave()。斷線放在另一條 thread 跑,所以就算修好後
+    token_hex 是在鎖裡面呼叫,也不會卡死。
+    """
+    lobby = server_mod.Lobby()
+    first, second = FakePlayer("先到"), FakePlayer("後到")
+    lobby.wait_or_match(first)                 # first 進佇列等待
+
+    real_token_hex = server_mod.secrets.token_hex
+    leaver = None
+
+    def token_hex_then_first_disconnects(n):
+        nonlocal leaver
+        first.alive = False                    # Player._close:先標記斷線 …
+        leaver = threading.Thread(target=lobby.leave, args=(first,))
+        leaver.start()                         # … 再呼叫 leave()
+        leaver.join(0.2)                       # 拿得到鎖就會在這裡跑完
+        return real_token_hex(n)
+
+    monkeypatch.setattr(server_mod.secrets, "token_hex", token_hex_then_first_disconnects)
+    lobby.wait_or_match(second)
+    leaver.join(2)
+
+    stuck = second.opponent is first and not any(
+        m.get("type") == "OPPONENT_LEFT" for m in second.got)
+    assert not stuck, (
+        "後到的玩家被配給一個已經斷線的人,卻沒有收到 OPPONENT_LEFT,會卡在這局出不來。"
+        f"後到的玩家收到的訊息:{second.got}")
+
+
+class FakeSock:
+    """記下所有送出的位元組;broken=True 時模擬對方連線已經壞掉。"""
+
+    def __init__(self, broken: bool = False):
+        self.broken = broken
+        self.sent = bytearray()
+
+    def sendall(self, data):
+        if self.broken:
+            raise ConnectionResetError("對方連線已經壞掉")
+        self.sent += data
+
+    def settimeout(self, _):
+        pass
+
+    def close(self):
+        pass
+
+    def messages(self) -> list[dict]:
+        return netproto.FrameDecoder().feed(bytes(self.sent))
+
+
+def make_pair():
+    game = server_mod.GameServer()
+    a = server_mod.Player(game, FakeSock(), ("127.0.0.1", 1))
+    b = server_mod.Player(game, FakeSock(broken=True), ("127.0.0.1", 2))
+    a.name, b.name = "A", "B"
+    a.opponent, b.opponent = b, a
+    return a, b
+
+
+def test_relay_to_broken_opponent_does_not_drop_sender():
+    """B 的連線壞了,A 送 RELAY:不該丟例外(run() 會把 A 關掉),A 應該收到 OPPONENT_LEFT。"""
+    a, b = make_pair()
+    try:
+        a._relay({"type": "RELAY", "body": {"type": "FIRE", "seq": 2, "cell": 19}})
+    except OSError as err:
+        raise AssertionError(
+            f"轉發給對手失敗的例外({err!r})丟回了送訊息方的 thread,run() 會因此把沒做錯事的 A 斷線") from err
+    assert a.alive, "A 被斷線了"
+    assert {"type": "OPPONENT_LEFT", "reason": "disconnect"} in a.sock.messages(), (
+        f"A 沒有收到 OPPONENT_LEFT,A 收到的訊息:{a.sock.messages()}")
+
+
+def test_leave_with_broken_opponent_does_not_raise():
+    """A 斷線時通知 B,但 B 的連線也壞了:leave() 不該把例外往外丟。"""
+    a, b = make_pair()
+    a.alive = False
+    try:
+        a.server.lobby.leave(a)
+    except OSError as err:
+        raise AssertionError(f"leave() 送 OPPONENT_LEFT 給對手失敗時把例外丟出來:{err!r}") from err

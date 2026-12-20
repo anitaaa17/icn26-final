@@ -74,11 +74,13 @@ class Lobby:
                 self._waiting = player
                 return
             self._waiting = None
-        match_id = secrets.token_hex(8)
-        for seat, a, b in ((0, other, player), (1, player, other)):
-            a.seat = seat
-            a.match_id = match_id
-            a.opponent = b
+            # 配對欄位全部在鎖內設好:先到的人若恰好在這個空檔斷線,
+            # leave() 一定看得到對手,不會漏送 OPPONENT_LEFT(競態修,L-4)
+            match_id = secrets.token_hex(8)
+            for seat, a, b in ((0, other, player), (1, player, other)):
+                a.seat = seat
+                a.match_id = match_id
+                a.opponent = b
         other.send(_matched(match_id, 0, player.name))
         player.send(_matched(match_id, 1, other.name))
 
@@ -93,7 +95,10 @@ class Lobby:
                 opponent.opponent = None
                 opponent.match_id = ""
         if opponent is not None:
-            opponent.send({"type": "OPPONENT_LEFT", "reason": "disconnect"})
+            try:
+                opponent.send({"type": "OPPONENT_LEFT", "reason": "disconnect"})
+            except (OSError, TimeoutError):
+                pass   # 對手的 socket 可能也壞了,通知失敗就不再丟例外(L-4)
 
 
 def _matched(match_id: str, seat: int, opponent: str) -> dict:
@@ -197,7 +202,13 @@ class Player:
             self.send({"type": "ERROR", "code": "not_matched",
                        "message": "no opponent to relay to"})
             return
-        opponent.send({"type": "RELAY", "body": body})
+        try:
+            opponent.send({"type": "RELAY", "body": body})
+        except (OSError, TimeoutError) as err:
+            # 對手連線已壞:當成對手離開善後,不把例外丟回送訊息方的 thread
+            # (丟出去的話 run() 會關掉沒做錯事的送訊息方;競態修,L-4)
+            log(f"{opponent.addr} relay target gone: {err!r}")
+            self.server.lobby.leave(opponent)
 
     def _close(self) -> None:
         self.alive = False

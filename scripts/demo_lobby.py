@@ -8,6 +8,7 @@
 import pathlib
 import sys
 import threading
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
@@ -17,10 +18,12 @@ import server as server_mod  # noqa: E402
 
 def demo() -> None:
     # 起一個 server（--no-tls 等同：tls_ctx=None）在本機隨機 port
+    # 起一個 server（--no-tls 等同：tls_ctx=None）在本機隨機 port
     lsock = netproto.listen("127.0.0.1", 0)
     port = lsock.getsockname()[1]
     game = server_mod.GameServer()   # tls_ctx=None：demo 不用 TLS
-    threading.Thread(target=game.serve_forever, args=(lsock,), daemon=True).start()
+    server_thread = threading.Thread(target=game.serve_forever, args=(lsock,), daemon=True)
+    server_thread.start()
     print(f"(demo server 起在 127.0.0.1:{port}，等同 server.py --no-tls)\n")
 
     # 兩個簡易 client：連上 → HELLO → 收 WELCOME（L-1）
@@ -64,6 +67,15 @@ def demo() -> None:
     left = netproto.recv_msg(b)
     print("client B →", left)
     assert left == {"type": "OPPONENT_LEFT", "reason": "disconnect"}
+
+    # 收尾：關掉剩下的連線和 server，等 daemon thread 印完 log 才離開。
+    # 不收尾的話 Python 結束時直接砍 daemon thread，可能撞 stdout 鎖噴
+    # _enter_buffered_busy（導到檔案時特別容易撞）。
+    b.close()
+    game.shutdown()
+    lsock.close()
+    server_thread.join(2)
+    time.sleep(0.2)   # 讓 run() 的 log 印完
     print("\n（demo 結束）")
 
 
