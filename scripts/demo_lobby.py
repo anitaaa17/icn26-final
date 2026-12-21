@@ -18,7 +18,6 @@ import server as server_mod  # noqa: E402
 
 def demo() -> None:
     # 起一個 server（--no-tls 等同：tls_ctx=None）在本機隨機 port
-    # 起一個 server（--no-tls 等同：tls_ctx=None）在本機隨機 port
     lsock = netproto.listen("127.0.0.1", 0)
     port = lsock.getsockname()[1]
     game = server_mod.GameServer()   # tls_ctx=None：demo 不用 TLS
@@ -30,7 +29,7 @@ def demo() -> None:
     a = netproto.connect("127.0.0.1", port, tls=False)
     b = netproto.connect("127.0.0.1", port, tls=False)
     for sock, name, who in ((a, "小明", "client A"), (b, "阿花", "client B")):
-        netproto.send_msg(sock, {"type": "HELLO", "name": name, "version": "1"})
+        netproto.send_msg(sock, {"type": "HELLO", "name": name, "version": 1})
         print(f"{who} → HELLO name={name!r} version=1")
     for sock, who in ((a, "client A"), (b, "client B")):
         msg = netproto.recv_msg(sock)
@@ -40,8 +39,8 @@ def demo() -> None:
     # 依進入順序兩兩配對：雙方各收 MATCHED（L-2）
     ma = netproto.recv_msg(a)
     mb = netproto.recv_msg(b)
-    print("client A →", ma)
-    print("client B →", mb)
+    print("client A ←", ma)
+    print("client B ←", mb)
     assert ma["type"] == "MATCHED" and mb["match_id"] == ma["match_id"]
     print(f"（配對成功：match_id 相同、seat {ma['seat']}/{mb['seat']}，seat 0 先攻）\n")
 
@@ -57,7 +56,7 @@ def demo() -> None:
     netproto.send_msg(b, {"type": "RELAY", "body": reply})
     print("client B → RELAY", reply)
     got = netproto.recv_msg(a)
-    print("client A →", got["type"], got["body"])
+    print("client A ←", got["type"], got["body"])
     assert got["body"] == reply
     print("（body 原封不動，server 沒有解讀）\n")
 
@@ -65,7 +64,7 @@ def demo() -> None:
     a.close()
     print("client A 斷線")
     left = netproto.recv_msg(b)
-    print("client B →", left)
+    print("client B ←", left)
     assert left == {"type": "OPPONENT_LEFT", "reason": "disconnect"}
 
     # 收尾：關掉剩下的連線和 server，等 daemon thread 印完 log 才離開。

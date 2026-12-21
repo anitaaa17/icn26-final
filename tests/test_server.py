@@ -39,11 +39,13 @@ class Harness:
         self.game = server_mod.GameServer(idle_timeout=idle_timeout)
         self.lsock = netproto.listen("127.0.0.1", 0)
         self.port = self.lsock.getsockname()[1]
+        self.clients: list[Client] = []   # 收尾時統一關掉,避免 ResourceWarning
         threading.Thread(target=self.game.serve_forever, args=(self.lsock,),
                          daemon=True).start()
 
-    def client(self, name: str = "阿明", version: str = "1") -> Client:
+    def client(self, name: str = "阿明", version: int = 1) -> Client:
         c = Client(self.port)
+        self.clients.append(c)
         c.send({"type": "HELLO", "name": name, "version": version})
         reply = c.recv()
         if reply["type"] == "WELCOME":
@@ -60,6 +62,8 @@ class Harness:
         return a, b
 
     def stop(self) -> None:
+        for client in self.clients:
+            client.close()
         self.game.shutdown()
         try:
             self.lsock.close()
@@ -85,11 +89,26 @@ def test_hello_welcome(srv):
 def test_hello_version_mismatch_gets_error(srv):
     c = Client(srv.port)   # 不用 helper，HELLO 自己送，避免被 helper 先收掉 ERROR
     try:
-        c.send({"type": "HELLO", "name": "x", "version": "999"})
+        c.send({"type": "HELLO", "name": "x", "version": 999})
         reply = c.recv()
         assert reply["type"] == "ERROR"
         assert reply["code"] == "version_mismatch"
         # 版本不符會被關連線
+        with pytest.raises((netproto.ConnectionClosed, OSError, TimeoutError)):
+            netproto.recv_msg(c.sock)
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("version", ["1", True, 1.0, None, [1], {"v": 1}])
+def test_hello_version_must_be_integer_one(srv, version):
+    """PROTOCOL.md：version 是 JSON 整數 1，型別或數值不對都回 ERROR（版本不符）。"""
+    c = Client(srv.port)
+    try:
+        c.send({"type": "HELLO", "name": "x", "version": version})
+        reply = c.recv()
+        assert reply["type"] == "ERROR"
+        assert reply["code"] == "version_mismatch"
         with pytest.raises((netproto.ConnectionClosed, OSError, TimeoutError)):
             netproto.recv_msg(c.sock)
     finally:

@@ -1,5 +1,8 @@
 """手動配對+對戰 demo(S02 驗收用):一個人開兩個視窗,配對後真的開打。
 
+注意:這支只是 S02 的展示用簡易 client(沒有每格承諾),正式 client 在 S06
+(src/client.py)。
+
 跑法(開兩個視窗,名字取不同):
 
     python scripts/demo_match.py --name 小明
@@ -85,7 +88,7 @@ def demo(name: str, port: int) -> None:
     sock = ensure_server(port)
     q: "queue.Queue[dict]" = queue.Queue()
     threading.Thread(target=_pump, args=(sock, q), daemon=True).start()
-    netproto.send_msg(sock, {"type": "HELLO", "name": name, "version": "1"})
+    netproto.send_msg(sock, {"type": "HELLO", "name": name, "version": 1})
 
     my_seat = -1
     opponent = ""

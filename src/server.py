@@ -23,8 +23,8 @@ import threading
 import netproto
 from config import IDLE_TIMEOUT
 
-# 協定版本（HELLO.version），和 PROTOCOL.md 一起改
-PROTOCOL_VERSION = "1"
+# 協定版本（HELLO.version，JSON 整數），和 PROTOCOL.md 一起改
+PROTOCOL_VERSION = 1
 
 
 class GameServer:
@@ -160,7 +160,9 @@ class Player:
             self.send({"type": "ERROR", "code": "expected_hello",
                        "message": "first message must be HELLO"})
             return False
-        if msg.get("version") != PROTOCOL_VERSION:
+        version = msg.get("version")
+        # 型別也要檢查：Python 的 "1"、True、1.0 跟 1 比較不相等或會誤判相等
+        if type(version) is not int or version != PROTOCOL_VERSION:
             self.send({"type": "ERROR", "code": "version_mismatch",
                        "message": f"server speaks version {PROTOCOL_VERSION}"})
             return False
