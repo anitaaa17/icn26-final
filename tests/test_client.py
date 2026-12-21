@@ -3,8 +3,11 @@
 Run with pytest after S05 (ui_terminal.py) is available.
 No listening port or certificate is required.
 """
+import pathlib
 import queue
 import socket
+import subprocess
+import sys
 import threading
 import unittest
 from collections import deque
@@ -184,6 +187,19 @@ class TestClient(unittest.TestCase):
                 session.game.turn = None
                 self.assertEqual(session.final_reveal(), 0)
                 self.assertFalse(session.final_verified)
+
+    def test_gui_net_cli_help_runs(self):
+        """README 的 `python scripts/gui_net.py` 入口：--help 要印出用法（__main__ guard 有接上）。"""
+        try:
+            import tkinter  # noqa: F401
+        except Exception:
+            self.skipTest("這個環境沒有 tkinter")
+        script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "gui_net.py"
+        proc = subprocess.run([sys.executable, str(script), "--help"],
+                              capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--name", proc.stdout)
 
     def test_complete_two_client_game(self):
         q0, q1 = queue.Queue(), queue.Queue()

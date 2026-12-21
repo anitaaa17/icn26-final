@@ -27,6 +27,8 @@ python scripts/gen_cert.py
 
 ### 啟動 server 與兩位玩家（三個終端機）
 
+> `src/server.py` 由 S02（PR #25）提供；若這個分支還沒有這個檔案，請先合併 #25 再跑下面步驟。
+
 終端機 1（server）：
 
 ```
