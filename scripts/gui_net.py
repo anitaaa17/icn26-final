@@ -1,8 +1,10 @@
 """網路版視窗 client(S11 接 S06):tkinter 視窗 + S06 的 LobbyClient/MatchSession。
 
-跑法(先起 server,例如 python src/server.py --no-tls):
+跑法(先起 server;正式走 TLS 先 python scripts/gen_cert.py,再 python src/server.py;
+用 --no-tls 時 GUI 也要加 --no-tls 才會對上):
 
     python scripts/gui_net.py --name 小明 [--host H] [--port N] [--no-tls]
+    python scripts/gui_net.py --name 小美 [--host H] [--port N] [--no-tls]   # 第二位玩家,或改用 src/client.py
 
 - 大廳、配對、READY 承諾、開火驗證、終局 REVEAL_ALL 全部重用 S06 的
   MatchSession——GUI 只是輸入(點擊)/輸出(畫面)層,規則 100% 共用。
@@ -55,6 +57,7 @@ class NetDemo(demo_gui.Demo):
         self.fire_q: "queue.Queue[int]" = queue.Queue()     # GUI 點擊 → worker
         self.session = None
         self.board_sent = False
+        self._click_pending = False   # 已送出、還沒處理完的點擊（防止連點排進舊格）
         super().__init__()
         self.win.set_placement(self._remaining(), self._board_from(self.placements),
                                "連線中…等待配對")
@@ -81,16 +84,22 @@ class NetDemo(demo_gui.Demo):
         while not session.game.over:
             if session.state == "MY_TURN":
                 self._post_battle(session, "輪到你開火：點對方海域")
-                cell = self.fire_q.get()
-                try:
-                    session.fire(cell, output_fn=lambda *a, **k: None)
-                except (commitment.CommitError, rules_mod.CheatError):
-                    self._post_battle(session, "對手 REPLY 驗證失敗，你獲勝!")
-                    self.states.put(("over", True))
-                    return
-                except rules_mod.RuleError:
-                    self.states.put(("flash", "那格不能開火，換一格"))
-                    continue
+                while True:
+                    cell = self.fire_q.get()
+                    problem = session.game.fire_problem(session.seat, cell)
+                    if problem is None:
+                        try:
+                            session.fire(cell, output_fn=lambda *a, **k: None)
+                        except (commitment.CommitError, rules_mod.CheatError):
+                            self._post_battle(session, "對手 REPLY 驗證失敗，你獲勝!")
+                            self.states.put(("over", True))
+                            return
+                        except rules_mod.RuleError as exc:
+                            problem = str(exc)
+                        else:
+                            break
+                    # 打過/擊沉船旁已知水域：只閃提示，不重畫盤面（免提示馬上被蓋掉）
+                    self.states.put(("flash", problem))
             elif session.state == "THEIR_TURN":
                 self._post_battle(session, "等對手開火…")
                 session.defend()
@@ -106,9 +115,9 @@ class NetDemo(demo_gui.Demo):
                   f"對手命中 {session.game.hits_on(session.seat)}/{TOTAL} 格")
         if note:
             status = f"{status}｜{note}"
-        self.states.put(("battle", (session.board, dict(session.game.revealed[session.seat]),
-                                    dict(session.opp_sea), status,
-                                    session.state == "MY_TURN")))
+        self.states.put(("state", (session.board, dict(session.game.revealed[session.seat]),
+                                   dict(session.opp_sea), status,
+                                   session.state == "MY_TURN")))
 
     # ---------- GUI thread:收 worker 狀態、轉點擊成 worker 輸入 ----------
 
@@ -119,18 +128,22 @@ class NetDemo(demo_gui.Demo):
             except queue.Empty:
                 break
             if kind == "state":
+                self._click_pending = False
                 self.win.set_battle(*payload)
             elif kind == "flash":
+                self._click_pending = False
                 self.win.flash(payload)
             elif kind == "over":
                 self.win.game_over(payload)
             elif kind == "fatal":
-                self.win.flash(payload)
                 self.win.game_over(False)
+                self.win.flash(payload)   # 最後寫才不會被 game_over 蓋掉
         self.win.poll(120, self._drain)   # 排程下一次:poll 只掛一次,要自我續約
 
     def _fire(self, cell: int) -> None:
-        if self.session is not None and self.session.state == "MY_TURN":
+        if (self.session is not None and self.session.state == "MY_TURN"
+                and not self._click_pending):
+            self._click_pending = True
             self.fire_q.put(cell)
 
     # ---------- 擺船(沿用 Demo 的決策,擺完改送 worker) ----------
@@ -150,6 +163,13 @@ def main() -> None:
     netproto.add_tls_args(parser)
     args = parser.parse_args()
 
-    demo = NetDemo(name=args.name, host=args.host, port=args.port,
-                   tls=not args.no_tls, cafile=args.cert)
-    demo.win.run()
+    try:
+        demo = NetDemo(name=args.name, host=args.host, port=args.port,
+                       tls=not args.no_tls, cafile=args.cert)
+    except Exception as err:   # 沒顯示器/tk 起不來:明說退出,不吐 traceback
+        print(f"(進階視窗 UI 起不來:{err};原 terminal 介面不受影響)")
+        raise SystemExit(1)
+    try:
+        demo.win.run()
+    except KeyboardInterrupt:
+        pass

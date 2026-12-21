@@ -8,7 +8,8 @@
   棋局照舊由 S03 `rules.Game` 管,網路由 S06 client 餵狀態進來(跟 terminal 同一份)。
 
 圖塊資產(生圖 AI 產的 PNG)放 `assets/gui/`:
-  tile_water.png / ship_1.png~ship_5.png(橫向指向右)/ fx_hit.png / fx_miss.png / fx_sunk.png
+  tile_water.png / ship_1.png~ship_5.png(橫向指向右)/ fx_hit.png / fx_sunk.png
+  (fx_miss.png 目前沒有這張圖,打水改成文字記號)
 缺哪張就自動退回色塊或文字記號,原型期資產還沒生好也能跑。
 """
 

@@ -10,6 +10,7 @@
 - 開火:輪到你時點【對方海域】的格子;命中 ✕ 會「打中再開一槍」,擊沉 █
   周圍一圈自動標水,跟 terminal 版(U-1b)同一套規則。
 - 網路接線(S06)之後再接:現在對手是本機假想 AI,規則 100% 重用 rules.Game。
+  真連線的視窗版見 scripts/gui_net.py(擺船/開火一樣是點擊)。
 
 進階 UI 掛了不影響原 UI:tkinter 起不來會直接說明並退出,原 terminal 介面不受影響。
 """
@@ -144,6 +145,10 @@ class Demo:
         """點對方海域開火(只會在輪到時被視窗叫)。"""
         if self.game.turn != 0 or self.game.over:
             return
+        problem = self.game.fire_problem(0, cell)
+        if problem is not None:   # 打過的格子/擊沉船旁的已知水域 → 原地提示原因
+            self.win.flash(problem)
+            return
         try:
             res = self.game.apply_shot(0, cell, self.enemy_board[cell])
         except rules_mod.RuleError:
@@ -172,13 +177,15 @@ class Demo:
             self.win.poll(600, self._enemy_turn)
 
     def _enemy_turn(self) -> None:
-        """假想對手:隨機挑一格沒打過的(打中會連續開火)。"""
+        """假想對手:隨機挑一格能打的(打過、擊沉船旁的已知水域都跳過;打中會連續開火)。"""
         if self.game.over:
             self.win.game_over(self.game.winner == 0)
             return
+        if self.game.turn != 1:
+            return
         while True:
             cell = self.rng.randrange(SIZE * SIZE)
-            if cell not in self.enemy_fired:
+            if cell not in self.enemy_fired and self.game.fire_problem(1, cell) is None:
                 break
         try:
             res = self.game.apply_shot(1, cell, self.my_board[cell])

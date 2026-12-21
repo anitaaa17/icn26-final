@@ -69,9 +69,10 @@ python src/client.py --name Alice --host SERVER_IP --port 5555
 ```
 python scripts/demo_gui.py                          # 本機假想對手，不需 server
 python scripts/gui_net.py --name Alice              # 真連線視窗版，走 TLS（需先開 server）
+python scripts/gui_net.py --name Bob                # 第二位玩家，再開一個終端機
 ```
 
-`gui_net.py` 的擺船與開火都是點擊格子；擺完船自動送出 `READY`。server 用 `--no-tls` 時，client 與 `gui_net.py` 也要加 `--no-tls`：
+`gui_net.py` 的擺船與開火都是點擊格子；擺完船自動送出 `READY`。第二位玩家也可以用終端機版 `python src/client.py --name Bob` 對打。server 用 `--no-tls` 時，client 與 `gui_net.py` 也要加 `--no-tls`：
 
 ```
 python src/server.py --no-tls --port 5555
