@@ -16,7 +16,7 @@
 - 開火走 RELAY 的 FIRE/REPLY(原封轉發):輪到的人打座標,對方查自己的盤面回
   該格內容;兩邊各自用 rules.Game(S03/S04)重算同一份棋局——打中再開一槍、
   擊沉周圍標水、15 格全中獲勝,跟正式規則一致。
-- 對手關視窗 → 收 OPPONENT_LEFT;對局中 /q 或 Ctrl+C 離開。
+- 對手關視窗 → 收 OPPONENT_LEFT;對局中按 Ctrl+C 或關掉視窗離開。
 
 第一個連上的視窗會順便在本機 5560 起 server(等同 server.py --no-tls);
 有裝 ui_terminal(S05)就走全螢幕刷新介面,沒有就逐行 print。
@@ -50,10 +50,12 @@ except ImportError:
     _HAS_UI = False
 
 PORT = 5560   # demo 固定 port;兩個視窗都連這裡
+_local_server = None   # 本視窗順便起的 server (game, lsock, thread)，收尾時關乾淨
 
 
 def ensure_server(port: int):
     """先試連;連不上就自己在這個 port 起 server(第一個視窗當 host)再連一次。"""
+    global _local_server
     deadline = time.monotonic() + 8.0
     while True:
         try:
@@ -69,7 +71,10 @@ def ensure_server(port: int):
             time.sleep(0.3)
             continue
         game = server_mod.GameServer(idle_timeout=120.0)   # demo 拉長閒置上限
-        threading.Thread(target=game.serve_forever, args=(lsock,), daemon=True).start()
+        server_thread = threading.Thread(target=game.serve_forever, args=(lsock,),
+                                         daemon=True)
+        server_thread.start()
+        _local_server = (game, lsock, server_thread)
         print(f"(本視窗順便起了 server:127.0.0.1:{port},等同 server.py --no-tls)")
         return netproto.connect("127.0.0.1", port, tls=False)
 
@@ -87,7 +92,9 @@ def _pump(sock, q: "queue.Queue[dict]") -> None:
 def demo(name: str, port: int) -> None:
     sock = ensure_server(port)
     q: "queue.Queue[dict]" = queue.Queue()
-    threading.Thread(target=_pump, args=(sock, q), daemon=True).start()
+    stop = threading.Event()
+    pump_thread = threading.Thread(target=_pump, args=(sock, q), daemon=True)
+    pump_thread.start()
     netproto.send_msg(sock, {"type": "HELLO", "name": name, "version": 1})
 
     my_seat = -1
@@ -189,8 +196,11 @@ def demo(name: str, port: int) -> None:
     def reader() -> None:
         """對戰中的收訊:對方的 FIRE 查盤面回 REPLY;REPLY 丟給主 thread。"""
         nonlocal note, last, opp_ready
-        while True:
-            msg = q.get()
+        while not stop.is_set():
+            try:
+                msg = q.get(timeout=0.2)
+            except queue.Empty:
+                continue
             kind = msg.get("type")
             if kind == "RELAY":
                 body = msg.get("body", {})
@@ -214,19 +224,20 @@ def demo(name: str, port: int) -> None:
                         last = f"{opponent} 打 {rules_mod.to_coord(cell, game.size)} → {outcome}"
                         redraw(status_now(last))
                         if res.game_over:
-                            note = f"※ {opponent} 把你的船全打沉了,你輸了——/q 離開"
+                            note = f"※ {opponent} 把你的船全打沉了,你輸了——Ctrl+C 離開"
                             redraw(status_now())
                             return
             elif kind == "OPPONENT_LEFT":
-                note = f"※ 對手離開了({msg.get('reason', '?')})——/q 離開"
+                note = f"※ 對手離開了({msg.get('reason', '?')})——Ctrl+C 離開"
                 redraw("對手離開了")
                 return
             elif kind == "__closed__":
-                note = "※ 連線結束(server 逾時或關閉)——/q 離開"
+                note = "※ 連線結束(server 逾時或關閉)——Ctrl+C 離開"
                 redraw("連線結束")
                 return
 
-    threading.Thread(target=reader, daemon=True).start()
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
 
     # ---------- 擺完等對手 ----------
     netproto.send_msg(sock, {"type": "RELAY", "body": {"type": "READY"}})
@@ -283,7 +294,10 @@ def demo(name: str, port: int) -> None:
     except (EOFError, KeyboardInterrupt):
         pass
     finally:
-        sock.close()
+        stop.set()
+        netproto.close_socket(sock)
+        pump_thread.join(1)
+        reader_thread.join(1)
 
 
 def main() -> None:
@@ -294,6 +308,15 @@ def main() -> None:
     try:
         demo(args.name, args.port)
     finally:
+        if _local_server is not None:
+            game, lsock, server_thread = _local_server
+            game.shutdown()
+            try:
+                lsock.close()
+            except OSError:
+                pass
+            server_thread.join(2)
+            game.join_workers(2)
         if _HAS_UI:
             ui.exit_screen()
     print("(demo 結束)")

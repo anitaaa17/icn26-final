@@ -37,41 +37,71 @@ class GameServer:
         self.idle_timeout = IDLE_TIMEOUT if idle_timeout is None else idle_timeout
         self.lobby = Lobby()
         self._stopping = False
+        self._lsock = None
+        self._accept_thread: threading.Thread | None = None
         self._workers: list[tuple[threading.Thread, "Player"]] = []
         self._workers_lock = threading.Lock()
 
     def serve_forever(self, lsock) -> None:
-        """accept 迴圈：每個連線一條 thread；交握失敗記一筆後繼續，server 不掛。"""
-        while not self._stopping:
-            try:
-                conn, addr = netproto.accept(lsock, self.tls_ctx)
-            except (OSError, ssl.SSLError) as err:
-                if self._stopping:
-                    break
-                log(f"accept handshake failed: {err!r}")
-                continue
-            player = Player(self, conn, addr)
-            thread = threading.Thread(target=player.run, daemon=True)
+        """accept 迴圈：每個連線一條 thread；TLS 交握在 worker 做，不會卡住新連線。"""
+        with self._workers_lock:
+            self._lsock = lsock
+            self._accept_thread = threading.current_thread()
+        try:
+            lsock.settimeout(0.5)   # 讓 shutdown() 不必等 accept 卡到有人連線
+            while not self._stopping:
+                try:
+                    conn, addr = lsock.accept()
+                except TimeoutError:
+                    continue
+                except OSError as err:
+                    if self._stopping or lsock.fileno() < 0:
+                        break
+                    log(f"accept failed: {err!r}")
+                    continue
+                try:
+                    conn.settimeout(None)
+                except OSError:
+                    conn.close()
+                    continue
+                player = Player(self, conn, addr)
+                thread = threading.Thread(target=player.run, daemon=True)
+                with self._workers_lock:
+                    self._workers = [(t, p) for t, p in self._workers if t.is_alive()]
+                    self._workers.append((thread, player))
+                thread.start()
+        finally:
             with self._workers_lock:
-                self._workers = [(t, p) for t, p in self._workers if t.is_alive()]
-                self._workers.append((thread, player))
-            thread.start()
+                if self._lsock is lsock:
+                    self._lsock = None
 
     def shutdown(self) -> None:
-        """停止 accept，並關掉仍在線的 socket 讓 worker thread 收尾（收尾清理用）。"""
+        """停止 accept（關 listener），並關掉仍在線的 socket 讓 worker thread 收尾。"""
         self._stopping = True
         with self._workers_lock:
+            lsock = self._lsock
+            self._lsock = None
             workers = list(self._workers)
+        if lsock is not None:
+            try:
+                lsock.close()
+            except OSError:
+                pass
         for _, player in workers:
             player.alive = False
             netproto.close_socket(player.sock)
 
     def join_workers(self, timeout: float = 2.0) -> None:
-        """等目前的連線 thread 結束（最多等 timeout 秒）；demo 收尾不用固定 sleep。"""
+        """等 accept thread 與目前的連線 thread 結束（最多等 timeout 秒）。"""
         with self._workers_lock:
+            accept_thread = self._accept_thread
             workers = list(self._workers)
-        for thread, _ in workers:
-            thread.join(timeout)
+        threads = [thread for thread, _ in workers]
+        if accept_thread is not None and accept_thread is not threading.current_thread():
+            threads.append(accept_thread)
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout)
 
 
 class Lobby:
@@ -167,6 +197,17 @@ class Player:
 
     def run(self) -> None:
         try:
+            if self.server.tls_ctx is not None:
+                try:
+                    tls = netproto.wrap_server(self.sock, self.server.tls_ctx)
+                except (OSError, ssl.SSLError, TimeoutError) as err:
+                    if not self.server._stopping:
+                        log(f"{self.addr} TLS handshake failed: {err!r}")
+                    return
+                if not self.alive:
+                    netproto.close_socket(tls)
+                    return
+                self.sock = tls
             if self._handshake():
                 self.server.lobby.wait_or_match(self)
                 self._serve()
@@ -203,6 +244,12 @@ class Player:
         if not isinstance(name, str) or not 1 <= len(name) <= 16:
             self.send({"type": "ERROR", "code": "bad_name",
                        "message": "name must be 1-16 characters"})
+            return False
+        try:
+            name.encode("utf-8")   # 擋掉 JSON 轉義產生的孤代理字元（無法重新編碼）
+        except UnicodeEncodeError:
+            self.send({"type": "ERROR", "code": "bad_name",
+                       "message": "name must be valid UTF-8"})
             return False
         self.name = name
         self.send({"type": "WELCOME", "player_id": self.player_id})

@@ -4,11 +4,28 @@
 idle timeout 調短（0.3 秒）讓逾時測試秒回。
 """
 
+import importlib.util
+import json
+import pathlib
+import socket
 import threading
+import time
 
 import netproto
 import server as server_mod
 import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("gen_cert", ROOT / "scripts" / "gen_cert.py")
+gen_cert = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gen_cert)
+needs_openssl = pytest.mark.skipif(gen_cert.find_openssl() is None,
+                                   reason="需要 openssl 產生憑證")
+
+
+@pytest.fixture(scope="module")
+def certs(tmp_path_factory):
+    return gen_cert.gen_cert(tmp_path_factory.mktemp("certs"))
 
 
 class Client:
@@ -376,3 +393,90 @@ def test_leave_with_broken_opponent_does_not_raise():
         a.server.lobby.leave(a)
     except OSError as err:
         raise AssertionError(f"leave() 送 OPPONENT_LEFT 給對手失敗時把例外丟出來:{err!r}") from err
+
+
+# ---------- 連線／交握／關閉的邊界 ----------
+
+def test_handshake_rejects_lone_surrogate_name(srv):
+    """HELLO.name 用 JSON 轉義藏孤代理字元：回 bad_name，不讓 worker 因 UnicodeEncodeError 崩掉。"""
+    c = Client(srv.port)
+    try:
+        payload = b'{"type":"HELLO","name":"\\ud800","version":1}'
+        c.sock.sendall(netproto.HEADER.pack(len(payload)) + payload)
+        reply = c.recv()
+        assert reply["type"] == "ERROR" and reply["code"] == "bad_name"
+    finally:
+        c.close()
+
+
+@needs_openssl
+def test_silent_tls_peer_does_not_block_new_connections(certs):
+    """一個只開 TCP、不送 ClientHello 的連線不該卡住 accept 迴圈或其他玩家。"""
+    cert, key = certs
+    game = server_mod.GameServer(idle_timeout=2.0,
+                                 tls_ctx=netproto.server_context(cert, key))
+    lsock = netproto.listen("127.0.0.1", 0)
+    port = lsock.getsockname()[1]
+    server_thread = threading.Thread(target=game.serve_forever, args=(lsock,),
+                                     daemon=True)
+    server_thread.start()
+    silent = socket.create_connection(("127.0.0.1", port), timeout=3)
+    legit = None
+    try:
+        time.sleep(0.2)   # 讓 silent 連線進到 worker 的交握
+        started = time.monotonic()
+        legit = netproto.connect("127.0.0.1", port, cafile=cert, timeout=3)
+        legit.settimeout(3)
+        netproto.send_msg(legit, {"type": "HELLO", "name": "正常玩家", "version": 1})
+        reply = netproto.recv_msg(legit)
+        elapsed = time.monotonic() - started
+        assert reply["type"] == "WELCOME"
+        assert elapsed < 2.0, f"新連線被 silent 交握卡住 {elapsed:.2f}s"
+    finally:
+        if legit is not None:
+            netproto.close_socket(legit)
+        silent.close()
+        started = time.monotonic()
+        game.shutdown()
+        game.join_workers(2)
+        server_thread.join(2)
+        assert not server_thread.is_alive(), "shutdown 後 accept thread 仍活著"
+        assert time.monotonic() - started < 3.0, "shutdown 被 silent 交握卡住"
+        try:
+            lsock.close()
+        except OSError:
+            pass
+
+
+def test_shutdown_closes_listener_and_stops_accept_loop():
+    game = server_mod.GameServer(idle_timeout=1.0)
+    lsock = netproto.listen("127.0.0.1", 0)
+    port = lsock.getsockname()[1]
+    server_thread = threading.Thread(target=game.serve_forever, args=(lsock,),
+                                     daemon=True)
+    server_thread.start()
+    deadline = time.monotonic() + 2
+    while game._lsock is not lsock and time.monotonic() < deadline:
+        time.sleep(0.01)
+    game.shutdown()
+    server_thread.join(2)
+    assert not server_thread.is_alive()
+    game.join_workers(1)
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+
+
+def test_closing_listener_without_shutdown_ends_accept_loop():
+    """直接關 listener（沒先 shutdown）也要退出 accept 迴圈，不能空轉洗 log。"""
+    game = server_mod.GameServer(idle_timeout=1.0)
+    lsock = netproto.listen("127.0.0.1", 0)
+    server_thread = threading.Thread(target=game.serve_forever, args=(lsock,),
+                                     daemon=True)
+    server_thread.start()
+    deadline = time.monotonic() + 2
+    while game._lsock is not lsock and time.monotonic() < deadline:
+        time.sleep(0.01)
+    lsock.close()
+    server_thread.join(2)
+    assert not server_thread.is_alive()
+    game.shutdown()
