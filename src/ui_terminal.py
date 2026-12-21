@@ -72,7 +72,7 @@ def render_placement(board: list[int], remaining: list[int],
     # 標題用「【擺船】」而非「【擺船階段】」，五艘全列時顯示寬度 77 欄（<=80）
     lines = [f"【擺船】還沒擺：{_fleet_text(remaining)}"]
     lines += _grid(glyphs, size)
-    lines += ["輸入起點與方向（如 B3 H），或輸入 R 隨機擺放"]
+    lines += ["輸入起點與方向（如 B3 H），或輸入 R 全部重新隨機擺放（已擺的會清掉）"]
     return "\n".join(lines)
 
 
@@ -158,7 +158,7 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
         sid = todo[0]
         frame = render_placement(_board_from_placements(placements, size), todo, size)
         output_fn(_refresh(frame + (f"\n{msg}" if msg else "")))
-        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：起點＋方向 [B3 H／V；R 隨機] > ").strip()
+        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：起點＋方向 [B3 H／V；R 全部隨機擺放] > ").strip()
         if line.upper() == "R":
             return None
         parts = line.split()
