@@ -37,16 +37,16 @@ def demo_placement() -> None:
 
 def demo_battle() -> None:
     """攻擊階段（U-1a/U-1b/U-2）：假資料跑出完整畫面。"""
-    board = [0] * 49
-    for cell in (0, 1, 2, 3, 4):        # 5 號 A1–E1
-        board[cell] = 5
-    for cell in (6, 13, 20, 27):        # 4 號 G1–G4（直）
-        board[cell] = 4
-    for cell in (14, 15, 16):           # 3 號 A3–C3（橫）
-        board[cell] = 3
-    for cell in (28, 35):               # 2 號 A5–A6（直）
-        board[cell] = 2
-    board[ui.parse_coord("E5")] = 1     # 1 號 E5
+    board = rules.empty_board(ui.BOARD_SIZE)
+    for coord in ("A1", "B1", "C1", "D1", "E1"):   # 5 號 A1–E1（橫）
+        board[ui.parse_coord(coord)] = 5
+    for coord in ("G1", "G2", "G3", "G4"):         # 4 號 G1–G4（直）
+        board[ui.parse_coord(coord)] = 4
+    for coord in ("A3", "B3", "C3"):               # 3 號 A3–C3（橫）
+        board[ui.parse_coord(coord)] = 3
+    for coord in ("A5", "A6"):                     # 2 號 A5–A6（直）
+        board[ui.parse_coord(coord)] = 2
+    board[ui.parse_coord("E5")] = 1                # 1 號 E5
 
     # 對手打我們：D4 打水；A3/B3/C3 三格全中 3 號艦（已擊沉）
     own_shots = {ui.parse_coord("D4"): 0,
@@ -56,7 +56,7 @@ def demo_battle() -> None:
     sunk_cells = [ui.parse_coord("C4"), ui.parse_coord("C5")]
     opp_sea = {ui.parse_coord("D1"): "miss"}
     opp_sea.update({c: "sunk" for c in sunk_cells})
-    opp_sea.update({c: "water" for c in rules.ring(sunk_cells, 7)})
+    opp_sea.update({c: "water" for c in rules.ring(sunk_cells, ui.BOARD_SIZE)})
     status = ("輪到你│上一槍 C5 擊沉（2 號艦）│"
               "你擊沉 1/5 艘、剩 14 格│對手擊沉 1/5 艘、剩 13 格")
     print(ui.render_battle(status, board, own_shots, opp_sea))
