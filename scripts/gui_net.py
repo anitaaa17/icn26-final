@@ -56,8 +56,10 @@ class NetDemo(demo_gui.Demo):
         self.board_q: "queue.Queue[list[int]]" = queue.Queue()   # GUI → worker(擺好的盤面)
         self.fire_q: "queue.Queue[int]" = queue.Queue()     # GUI 點擊 → worker
         self.session = None
+        self.client = None
         self.board_sent = False
         self._click_pending = False   # 已送出、還沒處理完的點擊（防止連點排進舊格）
+        self._ended = False           # 對局結束或致命錯誤後，忽略任何後續點擊
         super().__init__()
         self.win.set_placement(self._remaining(), self._board_from(self.placements),
                                "連線中…等待配對")
@@ -67,10 +69,12 @@ class NetDemo(demo_gui.Demo):
     # ---------- worker:大廳 + 對局(不直接碰 tkinter) ----------
 
     def _net_run(self) -> None:
+        client = None
         try:
             sock = netproto.connect(self.host, self.port, tls=self.tls,
                                     cafile=self.cafile)
             client = LobbyClient(sock)
+            self.client = client
             match = client.join_lobby(self.name)
             self.states.put(("flash", f"配對成功：對手 {match['opponent']}，擺好船自動 READY"))
             board = self.board_q.get()          # 等 GUI 擺完船
@@ -79,6 +83,9 @@ class NetDemo(demo_gui.Demo):
             self._game_loop(session)
         except Exception as exc:   # noqa: BLE001 — worker 的任何錯都轉成畫面訊息
             self.states.put(("fatal", f"連線或協定錯誤：{exc}"))
+        finally:
+            if client is not None:
+                client.close()      # 收掉 reader/heartbeat thread 與 socket
 
     def _game_loop(self, session) -> None:
         while not session.game.over:
@@ -134,21 +141,37 @@ class NetDemo(demo_gui.Demo):
                 self._click_pending = False
                 self.win.flash(payload)
             elif kind == "over":
+                self._ended = True
                 self.win.game_over(payload)
             elif kind == "fatal":
+                self._ended = True
                 self.win.game_over(False)
                 self.win.flash(payload)   # 最後寫才不會被 game_over 蓋掉
         self.win.poll(120, self._drain)   # 排程下一次:poll 只掛一次,要自我續約
 
     def _fire(self, cell: int) -> None:
         if (self.session is not None and self.session.state == "MY_TURN"
-                and not self._click_pending):
+                and not self._click_pending and not self._ended):
             self._click_pending = True
             self.fire_q.put(cell)
 
     # ---------- 擺船(沿用 Demo 的決策,擺完改送 worker) ----------
 
+    def _place_at(self, cell: int) -> None:
+        if not self._ended:       # 致命錯誤後點盤面不可蓋掉 game_over 畫面
+            super()._place_at(cell)
+
+    def _random_fleet(self) -> None:
+        if not self._ended:
+            super()._random_fleet()
+
+    def _clear(self) -> None:
+        if not self._ended:
+            super()._clear()
+
     def _start_battle(self) -> None:
+        if self._ended:
+            return
         board = self._board_from(self.placements)
         self.board_sent = True
         self.win.set_battle(board, {}, {}, "已送出 READY，等待對手…", my_turn=False)
