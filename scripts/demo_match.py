@@ -244,8 +244,10 @@ def demo(name: str, port: int) -> None:
                 time.sleep(0.15)
                 continue
             if _HAS_UI:
-                cell = ui.ask_fire(fired, frame_fn=lambda: ui.render_battle(
-                    status_now(last), board, _shots_on_me(), _opp_marks()))
+                cell = ui.ask_fire(
+                    fired, frame_fn=lambda: ui.render_battle(
+                        status_now(last), board, _shots_on_me(), _opp_marks()),
+                    problem_fn=lambda c: game.fire_problem(my_seat, c))
             else:
                 text = input(f"開火座標(如 C4,{status_now(last)})> ").strip()
                 try:
@@ -253,8 +255,9 @@ def demo(name: str, port: int) -> None:
                 except ValueError:
                     print(f"看不懂 {text!r},輸入座標例:C4")
                     continue
-                if cell in fired:
-                    print(f"{text} 已經打過了")
+                problem = game.fire_problem(my_seat, cell)
+                if problem is not None:
+                    print(problem)
                     continue
             fired.add(cell)
             netproto.send_msg(sock, {"type": "RELAY", "body": {"type": "FIRE", "cell": cell}})
