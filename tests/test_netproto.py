@@ -216,6 +216,52 @@ def test_client_rejects_server_with_other_cert(certs, tmp_path):
         shutdown()
 
 
+@needs_openssl
+def test_tls_concurrent_recv_and_send_are_serialized(certs):
+    """同一條 TLS 連線：一個 thread 在 recv 等資料時，其他 thread 送訊息不會相撞。"""
+    cert, key = certs
+    port, shutdown = run_echo_server(netproto.server_context(cert, key))
+    try:
+        with netproto.connect("127.0.0.1", port, cafile=cert) as sock:
+            got = []
+            errors = []
+            lock = threading.Lock()
+
+            def reader():
+                try:
+                    for _ in range(60):
+                        msg = netproto.recv_msg(sock)
+                        with lock:
+                            got.append(msg)
+                except Exception as exc:   # noqa: BLE001
+                    with lock:
+                        errors.append(exc)
+
+            def sender(kind: str):
+                try:
+                    for i in range(30):
+                        netproto.send_msg(sock, {"type": kind, "t": i})
+                        time.sleep(0.002)
+                except Exception as exc:   # noqa: BLE001
+                    with lock:
+                        errors.append(exc)
+
+            reader_thread = threading.Thread(target=reader, daemon=True)
+            reader_thread.start()
+            time.sleep(0.05)   # 讓 reader 卡在 recv_msg 等資料
+            senders = [threading.Thread(target=sender, args=(kind,), daemon=True)
+                       for kind in ("SAY", "PING")]
+            for t in senders:
+                t.start()
+            for t in senders:
+                t.join(10)
+            reader_thread.join(10)
+            assert not errors, errors
+            assert len(got) == 60, len(got)
+    finally:
+        shutdown()
+
+
 def test_no_tls_echo_roundtrip():
     port, shutdown = run_echo_server(None)
     try:

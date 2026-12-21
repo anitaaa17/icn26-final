@@ -64,10 +64,7 @@ class GameServer:
             workers = list(self._workers)
         for _, player in workers:
             player.alive = False
-            try:
-                player.sock.close()
-            except OSError:
-                pass
+            netproto.close_socket(player.sock)
 
     def join_workers(self, timeout: float = 2.0) -> None:
         """等目前的連線 thread 結束（最多等 timeout 秒）；demo 收尾不用固定 sleep。"""
@@ -250,10 +247,7 @@ class Player:
 
     def _close(self) -> None:
         self.alive = False
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        netproto.close_socket(self.sock)
         self.server.lobby.leave(self)
 
 
