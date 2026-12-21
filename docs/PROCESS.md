@@ -32,6 +32,21 @@
 | 完成 | closed（PR merge 時由 `Closes #N` 自動關閉） |
 | 雜事（不是 story） | label `chore`，例如改設定、整理文件，不用認領 |
 
+### 看板
+
+想知道誰在做哪張、認領多久、哪張可以拿，執行：
+
+```
+python scripts/board.py
+```
+
+需要先安裝並登入 GitHub CLI（`gh auth login`）。輸出是純文字，可以直接貼到群組。
+
+- **進行中**：認領人、認領多久、最後一次 commit 是多久前、PR 狀態；超過 24 小時沒有新 commit 也沒開 PR 會標 ⚠
+- **可以拿**：沒人認領、前置 story 都完成的卡
+- **等前置完成**：還在等哪幾張 story
+- **每人手上**：同時拿超過 1 張會標 ⚠
+
 ## 一張 story 怎麼做完
 
 ```mermaid
@@ -68,7 +83,7 @@ flowchart LR
 | --- | --- | --- |
 | `feat/` | 新功能（story） | `feat/5-turn-based-firing` |
 | `fix/` | 修 bug | `fix/14-crash-on-disconnect` |
-| `docs/` | 報告、簡報、文件 | `docs/20-report-protocol-section` |
+| `docs/` | repo 裡的文件（需求、協定、流程） | `docs/1-battleship-requirements` |
 | `chore/` | 設定、雜事 | `chore/2-ci-setup` |
 | `test/`、`refactor/` | 補測試、重構 | `test/9-bot-client` |
 
@@ -126,6 +141,7 @@ merge 方式：**Create a merge commit**，不要 squash，保留每個人的 co
 
 ## 報告與口頭報告
 
-- 報告、簡報也放在 repo 的 `docs/report/`，一樣走 branch + PR。
+- 報告與簡報**不放在 GitHub**，在 repo 外共同撰寫；量測圖表等素材也放在報告那邊。
+- 寫報告的素材從各 PR 的「給報告用」欄位整理，所以開 PR 時請確實填寫。
 - 每人負責自己做過的 story 對應的段落，作者自己寫最清楚。
 - 每個人都要能解釋整體協定；口頭報告依負責的部分切段，每人約 2 分鐘。
