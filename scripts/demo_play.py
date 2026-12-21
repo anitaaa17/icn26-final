@@ -2,8 +2,9 @@
 
 跑法:python scripts/demo_play.py
 擺船照提示輸入(如 `B3 H` = B3 開始橫放;`R` 隨機擺剩下的),擺完進入開火測試——
-假想對手有一艘 2 號艦藏在 C4–C5:打中 ✕、兩格都中會 █+周圍一圈自動標水、
-打水 ○。格式錯(88)、重複(B1)、超界(F1)都會原地重新提示,不送出(U-3)。
+假想對手有一艘 2 號艦藏在 C4–C5:打中 ✕、兩格都中會 █+周圍一圈自動標水
+(用 S03 的 rules.ring)、打水 ○。格式錯(88)、同一格打兩次(重複)、超界(H1)
+都會原地重新提示,不送出(U-3)。
 """
 
 import pathlib
@@ -12,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+import rules  # noqa: E402
 import ui_terminal as ui  # noqa: E402
 
 
@@ -21,10 +23,10 @@ def random_placements(rng: random.Random) -> list[tuple]:
     taken: set[int] = set()
     for sid in (5, 4, 3, 2, 1):
         while True:
-            start = rng.randrange(49)
+            start = rng.randrange(ui.BOARD_SIZE ** 2)
             horizontal = rng.random() < 0.5
             cells = ui.ship_cells(start, sid, horizontal)
-            if ui._placement_error(cells, taken, 7, None) is None:
+            if ui._placement_error(cells, taken, ui.BOARD_SIZE) is None:
                 placements.append((sid, start, horizontal))
                 taken.update(cells)
                 break
@@ -47,15 +49,15 @@ def main() -> None:
     ship = {ui.parse_coord("C4"), ui.parse_coord("C5")}
     while not all(sea.get(c) == "sunk" for c in ship):
         status = ("輪到你開火(測試局)│"
-                  "試試:88(格式錯)、B1(重複)、D4(打水)、C4/C5(命中)")
+                  "試試:88(格式錯)、同一格打兩次(重複)、D4(打水)、C4/C5(命中)")
         print(ui.render_battle(status, board, own_shots, sea))
         cell = ui.ask_fire(fired, frame_fn=lambda: ui.render_battle(status, board, own_shots, sea))
         if cell in ship:
             sea[cell] = "hit"
             if all(c in sea for c in ship):
                 sea[ui.parse_coord("C4")] = sea[ui.parse_coord("C5")] = "sunk"
-                for n in ui._neighbors8(ui.parse_coord("C4"), 7) + ui._neighbors8(ui.parse_coord("C5"), 7):
-                    if n not in sea and n not in ship:
+                for n in rules.ring(ship, ui.BOARD_SIZE):
+                    if n not in sea:
                         sea[n] = "water"
                 print("擊沉 2 號艦!周圍一圈自動標水(U-1b)")
             else:
