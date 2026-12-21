@@ -273,6 +273,28 @@ class TestClient(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("--name", proc.stdout)
 
+    def test_gui_r_key_is_bound_and_only_randomizes_in_placement(self):
+        """視窗版在擺船階段按 R 要觸發隨機整隊；對戰階段忽略。"""
+        import ui_gui
+        calls = []
+        win = None
+        try:
+            win = ui_gui.BattleWindow(on_random=lambda: calls.append(1))
+            win.root.withdraw()
+            self.assertTrue(win.root.bind("<KeyPress-r>"))
+            win._key_random()
+            self.assertEqual(calls, [1])
+            win.set_battle([0] * 49, {}, {}, "對戰中", my_turn=True)
+            win._key_random()
+            self.assertEqual(calls, [1])   # 對戰階段不觸發
+        except Exception as exc:   # noqa: BLE001
+            if isinstance(exc, Exception) and type(exc).__name__ == "TclError":
+                self.skipTest("這個環境沒有可用 tkinter 顯示器")
+            raise
+        finally:
+            if win is not None:
+                win.root.destroy()
+
     def test_complete_two_client_game(self):
         q0, q1 = queue.Queue(), queue.Queue()
         a = make_session(QueueTransport(q0, q1), 0)

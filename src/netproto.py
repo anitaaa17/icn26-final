@@ -41,7 +41,11 @@ class ConnectionClosed(ConnectionError):
 def encode(obj: dict) -> bytes:
     """把訊息物件變成一則完整的封包（長度前綴 + JSON）。"""
     _check_obj(obj)
-    payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        payload = json.dumps(obj, ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8")
+    except (UnicodeError, ValueError, RecursionError) as e:
+        raise ProtocolError(f"message cannot be encoded: {e}") from None
     if len(payload) > MAX_MSG:
         raise ProtocolError(f"message too large: {len(payload)} bytes > {MAX_MSG}")
     return HEADER.pack(len(payload)) + payload
@@ -51,7 +55,7 @@ def decode_payload(payload: bytes) -> dict:
     """把 N bytes 的內容解成訊息物件，格式不對就丟 ProtocolError。"""
     try:
         obj = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
         raise ProtocolError(f"invalid JSON: {e}") from None
     _check_obj(obj)
     return obj
@@ -100,16 +104,20 @@ class FrameDecoder:
 # ---------- 阻塞式收發 ----------
 
 # TLS 的 SSLSocket 不支援多個 thread 同時 recv／send（OpenSSL 狀態會互相踩到），
-# 所以 TLS 連線的所有讀寫都用同一把鎖序列化；等待資料時放掉鎖（短輪詢），
-# 另一個 thread 才能送 PING／轉發 RELAY。明文 socket 不需要，維持原本的路徑。
+# 所以同一條 TLS 連線的讀寫都經過這組鎖：
+# - send_lock：一次 send_msg 送完整則訊息，避免兩邊 thread 的訊息交錯。
+# - io_lock：只包住真正的非阻塞 send／recv／close 瞬間；等待資料或可寫時放掉，
+#   另一個 thread 才能收發，close_socket 也不必等對面慢讀的 send 結束。
+# 明文 socket 不需要，維持原本的路徑。
 _TLS_POLL = 0.05
 
 
 class _TLSIO:
-    __slots__ = ("lock", "closed")
+    __slots__ = ("send_lock", "io_lock", "closed")
 
     def __init__(self) -> None:
-        self.lock = threading.RLock()
+        self.send_lock = threading.Lock()
+        self.io_lock = threading.RLock()
         self.closed = False
 
 
@@ -125,12 +133,73 @@ def send_msg(sock: socket.socket, obj: dict) -> None:
     data = encode(obj)
     if isinstance(sock, ssl.SSLSocket):
         state = _tls_io(sock)
-        with state.lock:
+        with state.send_lock:
             if state.closed:
                 raise ConnectionClosed()
-            sock.sendall(data)
+            _tls_send_all(sock, state, data)
     else:
         sock.sendall(data)
+
+
+def _tls_timeout(sock, state: _TLSIO):
+    """在 io_lock 內讀 socket timeout，避免讀到另一個 thread 暫時設的 0.0 非阻塞值。"""
+    with state.io_lock:
+        return sock.gettimeout()
+
+
+def _tls_send_all(sock, state: _TLSIO, data: bytes) -> None:
+    """非阻塞地送完一則訊息；等可寫時放掉 io_lock，逾時沿用 socket timeout（每次有進展重新計）。"""
+    view = memoryview(data)
+    timeout = _tls_timeout(sock, state)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while view:
+        if state.closed:
+            raise ConnectionClosed()
+        wait = _TLS_POLL
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out")
+            wait = min(wait, remaining)
+        want_read = False
+        with state.io_lock:
+            if state.closed:
+                raise ConnectionClosed()
+            old_timeout = sock.gettimeout()
+            try:
+                sock.settimeout(0.0)
+                try:
+                    sent = sock.send(view)
+                except (BlockingIOError, socket.timeout, ssl.SSLWantWriteError):
+                    sent = 0
+                except ssl.SSLWantReadError:
+                    sent = 0
+                    want_read = True
+                except (OSError, ValueError):
+                    raise ConnectionClosed() from None
+            finally:
+                try:
+                    sock.settimeout(old_timeout)
+                except (OSError, ValueError):
+                    pass
+        if sent:
+            view = view[sent:]
+            if timeout is not None:
+                deadline = time.monotonic() + timeout
+            continue
+        try:
+            if want_read:
+                readable, _, _ = select.select([sock], [], [], wait)
+                if not readable:
+                    continue
+            else:
+                _, writable, _ = select.select([], [sock], [], wait)
+                if not writable:
+                    continue
+        except (OSError, ValueError):
+            if state.closed:
+                raise ConnectionClosed() from None
+            raise ConnectionClosed() from None
 
 
 def recv_msg(sock: socket.socket) -> dict:
@@ -141,32 +210,36 @@ def recv_msg(sock: socket.socket) -> dict:
     逾時照原樣丟 socket.timeout（TimeoutError）。
     """
     if isinstance(sock, ssl.SSLSocket):
-        timeout = sock.gettimeout()
-        deadline = None if timeout is None else time.monotonic() + timeout
-        header = _tls_recv_exact(sock, HEADER.size, at_boundary=True, deadline=deadline)
+        timeout = _tls_timeout(sock, _tls_io(sock))
+        header = _tls_recv_exact(sock, HEADER.size, at_boundary=True, timeout=timeout)
         (n,) = HEADER.unpack(header)
         _check_length(n)
         return decode_payload(
-            _tls_recv_exact(sock, n, at_boundary=False, deadline=deadline))
+            _tls_recv_exact(sock, n, at_boundary=False, timeout=timeout))
     header = _recv_exact(sock, HEADER.size, at_boundary=True)
     (n,) = HEADER.unpack(header)
     _check_length(n)
     return decode_payload(_recv_exact(sock, n, at_boundary=False))
 
 
-def _tls_recv_exact(sock, n: int, at_boundary: bool, deadline) -> bytes:
+def _tls_recv_exact(sock, n: int, at_boundary: bool, timeout) -> bytes:
     buf = bytearray()
     while len(buf) < n:
-        chunk = _tls_recv_some(sock, n - len(buf), deadline)
+        chunk = _tls_recv_some(sock, n - len(buf), timeout)
         if not chunk:
             raise ConnectionClosed(partial=not (at_boundary and not buf))
         buf += chunk
     return bytes(buf)
 
 
-def _tls_recv_some(sock, n: int, deadline):
-    """在鎖內做一次非阻塞 recv；等資料時放掉鎖，讓其他 thread 可以送訊息。"""
+def _tls_recv_some(sock, n: int, timeout):
+    """在鎖內做一次非阻塞 recv；等資料時放掉鎖，讓其他 thread 可以送訊息。
+
+    timeout 是「每次等待資料」的閒置上限（和明文 recv 一致）：收到一段就重新計時，
+    不會因為整則訊息傳得比 timeout 久就被切斷。
+    """
     state = _tls_io(sock)
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         if state.closed:
             return b""
@@ -176,7 +249,7 @@ def _tls_recv_some(sock, n: int, deadline):
             if remaining <= 0:
                 raise TimeoutError("timed out")
             wait = min(wait, remaining)
-        with state.lock:
+        with state.io_lock:
             if state.closed:
                 return b""
             try:
@@ -190,7 +263,7 @@ def _tls_recv_some(sock, n: int, deadline):
                 return b""
             if not readable:
                 continue
-        with state.lock:
+        with state.io_lock:
             if state.closed:
                 return b""
             old_timeout = sock.gettimeout()
@@ -212,10 +285,10 @@ def _tls_recv_some(sock, n: int, deadline):
 
 
 def close_socket(sock: socket.socket) -> None:
-    """關掉 socket；TLS 連線先跟讀寫鎖同步，避免和另一 thread 的讀寫相撞。"""
+    """關掉 socket；TLS 連線只跟短暫的 io_lock 同步，不會被慢速 send／recv 卡住。"""
     if isinstance(sock, ssl.SSLSocket):
         state = _tls_io(sock)
-        with state.lock:
+        with state.io_lock:
             if state.closed:
                 return
             state.closed = True
@@ -275,6 +348,28 @@ def listen(host: str, port: int, backlog: int = 16) -> socket.socket:
     return socket.create_server((host, port), backlog=backlog)
 
 
+def wrap_server(conn: socket.socket, ctx: ssl.SSLContext | None,
+                handshake_timeout: float | None = 10.0):
+    """對已 accept 的連線做 TLS 交握（ctx 為 None 代表 --no-tls）。
+
+    server 可在自己的 worker thread 呼叫，避免一個不送 ClientHello 的連線
+    卡住 accept 迴圈；失敗時關掉 conn 並把例外往上丟。
+    """
+    if ctx is None:
+        return conn
+    conn.settimeout(handshake_timeout)
+    try:
+        tls = ctx.wrap_socket(conn, server_side=True)
+    except Exception:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        raise
+    tls.settimeout(None)
+    return tls
+
+
 def accept(lsock: socket.socket, ctx: ssl.SSLContext | None,
            handshake_timeout: float | None = 10.0):
     """接受一個連線並完成 TLS 交握。ctx 為 None 代表 --no-tls。
@@ -282,16 +377,7 @@ def accept(lsock: socket.socket, ctx: ssl.SSLContext | None,
     交握失敗（例如對方不是 TLS）會丟 ssl.SSLError / OSError，呼叫端記 log 後繼續 accept 即可。
     """
     conn, addr = lsock.accept()
-    if ctx is None:
-        return conn, addr
-    conn.settimeout(handshake_timeout)
-    try:
-        tls = ctx.wrap_socket(conn, server_side=True)
-    except Exception:
-        conn.close()
-        raise
-    tls.settimeout(None)
-    return tls, addr
+    return wrap_server(conn, ctx, handshake_timeout), addr
 
 
 def connect(host: str, port: int, *, tls: bool = True, cafile: str = DEFAULT_CERT,

@@ -38,6 +38,7 @@ FG = "#dfe9f2"
 MARK_MISS = "○"
 MARK_HIT = "✕"
 MARK_SUNK = "█"
+MARK_WATER = "~"
 COLOR_MISS = "#7fd4ff"
 COLOR_HIT = "#ffb066"
 COLOR_SUNK = "#ff5c5c"
@@ -70,8 +71,8 @@ def _photo_image(path: pathlib.Path, w: int, h: int, rotate: bool = False):
     if rotate:
         return None   # tk 原生不能旋轉:直放船退回色塊,免得橫向 sprite 畫錯格
     ph = ph.subsample(max(1, ph.width() // max(1, w)), max(1, ph.height() // max(1, h)))
-    if ph.width() > w + CELL // 2 or ph.height() > h + CELL // 2:
-        return None   # 整數縮放蓋到隔壁格:退回色塊
+    if ph.width() > w or ph.height() > h:
+        return None   # 整數縮放溢出格子:退回色塊
     return ph
 
 
@@ -146,6 +147,8 @@ class BattleWindow:
         self._enemy_x = MARGIN + board_px + GAP
         self._load_assets()
         self.canvas.bind("<Button-1>", self._click)
+        self.root.bind("<KeyPress-r>", self._key_random)
+        self.root.bind("<KeyPress-R>", self._key_random)
 
     def _load_assets(self) -> None:
         """讀 assets/gui/ 的圖塊;缺哪張就沒有那個 key,畫的時候退回色塊。"""
@@ -210,6 +213,11 @@ class BattleWindow:
     def _rand(self) -> None:
         if self.on_random:
             self.on_random()
+
+    def _key_random(self, _event=None) -> None:
+        """鍵盤 R：只在擺船階段觸發隨機擺整隊（對戰中忽略）。"""
+        if self._mode == "placement":
+            self._rand()
 
     def _clear(self) -> None:
         if self.on_clear:
@@ -351,13 +359,14 @@ class BattleWindow:
                                             font=("Consolas", 18, "bold"))
 
     def _draw_enemy(self) -> None:
-        """對方海域:未知格畫水(暗一點),打過的蓋 ○/✕/█ 或 fx 圖。"""
+        """對方海域:未知格畫水(暗一點),打過的蓋 ○/✕/█/~ 或 fx 圖。"""
         tile = self._imgs.get("tile_water")
         marks = getattr(self, "_opp", {})
         for idx in range(self.size * self.size):
             x, y = self._cell_rect(self._enemy_x, idx)
             mark = marks.get(idx)
-            glyph = {"miss": "○", "hit": "✕", "sunk": "█", "water": "·"}.get(mark)
+            glyph = {"miss": MARK_MISS, "hit": MARK_HIT,
+                     "sunk": MARK_SUNK, "water": MARK_WATER}.get(mark)
             color = {"miss": "#7fd4ff", "hit": "#ffb066", "sunk": "#ff5c5c",
                      "water": "#9fc9e8"}.get(mark, "#3a5a78")
             img = {"miss": self._imgs.get("fx_miss"), "hit": self._imgs.get("fx_hit"),
