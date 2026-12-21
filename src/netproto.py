@@ -17,6 +17,7 @@ import threading
 import time
 
 MAX_MSG = 65536  # N 的上限（64 KB）
+MAX_DEPTH = 64   # JSON 巢狀深度上限（本協定訊息最多 3-4 層；不靠 RecursionError，各 Python 版本一致）
 HEADER = struct.Struct(">I")  # 4 bytes, big-endian, unsigned
 
 DEFAULT_CERT = "certs/server.crt"
@@ -46,6 +47,7 @@ def encode(obj: dict) -> bytes:
                              separators=(",", ":")).encode("utf-8")
     except (UnicodeError, ValueError, RecursionError) as e:
         raise ProtocolError(f"message cannot be encoded: {e}") from None
+    _check_nesting(payload)
     if len(payload) > MAX_MSG:
         raise ProtocolError(f"message too large: {len(payload)} bytes > {MAX_MSG}")
     return HEADER.pack(len(payload)) + payload
@@ -53,12 +55,41 @@ def encode(obj: dict) -> bytes:
 
 def decode_payload(payload: bytes) -> dict:
     """把 N bytes 的內容解成訊息物件，格式不對就丟 ProtocolError。"""
+    _check_nesting(payload)
     try:
         obj = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
         raise ProtocolError(f"invalid JSON: {e}") from None
     _check_obj(obj)
     return obj
+
+
+def _check_nesting(payload: bytes, limit: int = MAX_DEPTH) -> None:
+    """在 json.loads 之前用位元組掃描擋掉過深的巢狀 JSON。
+
+    Python 3.12 的 json C 解析器可接受數千層巢狀（不丟 RecursionError），
+    只靠 RecursionError 在各版本行為不一致；先掃深度，任何版本都穩定拒絕。
+    ASCII 的括號/引號不會出現在 UTF-8 多位元組字元裡，所以可直接掃原始 bytes。
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for b in payload:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif b == 0x5C:      # backslash
+                escaped = True
+            elif b == 0x22:      # "
+                in_string = False
+        elif b == 0x22:          # "
+            in_string = True
+        elif b in (0x5B, 0x7B):  # [ {
+            depth += 1
+            if depth > limit:
+                raise ProtocolError(f"JSON nested too deeply (> {limit})")
+        elif b in (0x5D, 0x7D):  # ] }
+            depth -= 1
 
 
 def _check_obj(obj) -> None:

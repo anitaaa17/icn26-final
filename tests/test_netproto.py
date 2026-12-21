@@ -10,7 +10,7 @@ import pytest
 
 import echo_demo
 import netproto
-from netproto import HEADER, MAX_MSG, ConnectionClosed, FrameDecoder, ProtocolError
+from netproto import HEADER, MAX_DEPTH, MAX_MSG, ConnectionClosed, FrameDecoder, ProtocolError
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("gen_cert", ROOT / "scripts" / "gen_cert.py")
@@ -275,6 +275,20 @@ def test_decode_rejects_deeply_nested_json():
     payload = b'{"type":"X","a":' + b"[" * 2000 + b"]" * 2000 + b"}"
     with pytest.raises(ProtocolError):
         netproto.decode_payload(payload)
+
+
+def test_encode_rejects_deeply_nested_object():
+    nested = []
+    for _ in range(MAX_DEPTH + 1):
+        nested = [nested]
+    with pytest.raises(ProtocolError, match="nested too deeply"):
+        netproto.encode({"type": "X", "a": nested})
+
+
+def test_nesting_check_ignores_brackets_inside_strings():
+    msg = {"type": "X", "pad": "[" * 100 + "]" * 100}
+    data = netproto.encode(msg)
+    assert netproto.decode_payload(data[HEADER.size:]) == msg
 
 
 @needs_openssl

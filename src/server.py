@@ -48,7 +48,10 @@ class GameServer:
             self._lsock = lsock
             self._accept_thread = threading.current_thread()
         try:
-            lsock.settimeout(0.5)   # 讓 shutdown() 不必等 accept 卡到有人連線
+            try:
+                lsock.settimeout(0.5)   # 讓 shutdown() 不必等 accept 卡到有人連線
+            except OSError:
+                return   # thread 啟動前 listener 已被 shutdown()／close()
             while not self._stopping:
                 try:
                     conn, addr = lsock.accept()
