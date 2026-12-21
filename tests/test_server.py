@@ -78,7 +78,7 @@ def srv():
     harness.stop()
 
 
-# ---------- HELLO / WELCOME（L-1） ----------
+# ---------- HELLO / WELCOME（L-2） ----------
 
 def test_hello_welcome(srv):
     c = srv.client("阿明")
@@ -115,7 +115,21 @@ def test_hello_version_must_be_integer_one(srv, version):
         c.close()
 
 
-# ---------- 配對（L-2） ----------
+def test_hello_missing_version_gets_error(srv):
+    """完全沒帶 version 欄位也算版本不符。"""
+    c = Client(srv.port)
+    try:
+        c.send({"type": "HELLO", "name": "x"})
+        reply = c.recv()
+        assert reply["type"] == "ERROR"
+        assert reply["code"] == "version_mismatch"
+        with pytest.raises((netproto.ConnectionClosed, OSError, TimeoutError)):
+            netproto.recv_msg(c.sock)
+    finally:
+        c.close()
+
+
+# ---------- 配對（L-3） ----------
 
 def test_pair_in_order_sends_matched(srv):
     a = srv.client("小明")
@@ -129,7 +143,7 @@ def test_pair_in_order_sends_matched(srv):
     assert ma["rematch"] is False
 
 
-# ---------- RELAY 轉發（L-3） ----------
+# ---------- RELAY 轉發（L-4） ----------
 
 def test_relay_forwarded_untouched(srv):
     a, b = srv.pair()
@@ -147,7 +161,7 @@ def test_relay_before_match_gets_error(srv):
     assert reply["type"] == "ERROR" and reply["code"] == "not_matched"
 
 
-# ---------- 斷線（L-4） ----------
+# ---------- 斷線（L-6） ----------
 
 def test_opponent_left_on_disconnect(srv):
     a, b = srv.pair()
@@ -155,7 +169,7 @@ def test_opponent_left_on_disconnect(srv):
     assert b.recv() == {"type": "OPPONENT_LEFT", "reason": "disconnect"}
 
 
-# ---------- 逾時（L-6） ----------
+# ---------- 逾時（L-7） ----------
 
 def test_idle_timeout_closes():
     harness = Harness(idle_timeout=0.3)
@@ -178,7 +192,7 @@ def test_ping_pong(srv):
     assert pong["type"] == "PONG" and pong["t"] == 12345
 
 
-# ---------- 格式錯誤不掛 server（L-5） ----------
+# ---------- 格式錯誤不掛 server（E-5） ----------
 
 def test_bad_format_drops_connection_but_server_survives(srv):
     a, b = srv.pair()
@@ -203,7 +217,7 @@ def test_oversized_message_dropped_but_server_survives(srv):
 
 
 def test_three_matches_concurrent(srv):
-    """同時 3 局互不影響（L-2/L-3）：三對各自 relay 互不干擾。"""
+    """同時 3 局互不影響（L-5）：三對各自 relay 互不干擾。"""
     pairs = []
     match_ids = set()
     for i in range(3):
@@ -229,17 +243,52 @@ def test_three_matches_concurrent(srv):
 class FakePlayer:
     """只有 Lobby 會用到的欄位,send 直接記下來。"""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, *, fail_send: bool = False, on_send=None):
         self.name = name
         self.alive = True
         self.seat = -1
         self.match_id = ""
         self.opponent = None
         self.got: list[dict] = []
+        self.fail_send = fail_send
+        self.on_send = on_send
 
     def send(self, obj):
-        if self.alive:
-            self.got.append(obj)
+        if not self.alive:
+            return
+        if self.fail_send:
+            raise ConnectionResetError("對方連線已經壞掉")
+        self.got.append(obj)
+        if self.on_send is not None:
+            self.on_send(obj)
+
+
+def test_pairing_send_failure_does_not_drop_other():
+    """配對時先到的玩家 socket 已壞：後到的玩家不能被例外斷線，要收到 OPPONENT_LEFT。"""
+    lobby = server_mod.Lobby()
+    first = FakePlayer("先到", fail_send=True)
+    second = FakePlayer("後到")
+    lobby.wait_or_match(first)
+    lobby.wait_or_match(second)   # 不該把 ConnectionResetError 丟進後到玩家的 thread
+    assert second.got == [{"type": "OPPONENT_LEFT", "reason": "disconnect"}]
+    assert second.opponent is None
+
+
+def test_pairing_skips_matched_if_opponent_left_meanwhile():
+    """送 MATCHED 途中對手剛好斷線：另一邊只收 OPPONENT_LEFT，不會再收到 MATCHED。"""
+    lobby = server_mod.Lobby()
+    first = FakePlayer("先到")
+    second = FakePlayer("後到")
+
+    def first_leaves_during_send(_msg):
+        first.alive = False
+        lobby.leave(first)
+
+    first.on_send = first_leaves_during_send
+    lobby.wait_or_match(first)
+    lobby.wait_or_match(second)
+    assert second.got == [{"type": "OPPONENT_LEFT", "reason": "disconnect"}]
+    assert second.opponent is None
 
 
 def test_waiting_player_leaves_while_being_matched(monkeypatch):

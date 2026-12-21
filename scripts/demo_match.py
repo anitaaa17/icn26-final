@@ -101,7 +101,7 @@ def demo(name: str, port: int) -> None:
         else:
             print(text)
 
-    # ---------- 等配對(L-2):WELCOME 之後停在這,直到 MATCHED ----------
+    # ---------- 等配對(L-3):WELCOME 之後停在這,直到 MATCHED ----------
     last_ping = time.monotonic()
     dots = itertools.count()
     while True:

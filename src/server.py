@@ -37,6 +37,8 @@ class GameServer:
         self.idle_timeout = IDLE_TIMEOUT if idle_timeout is None else idle_timeout
         self.lobby = Lobby()
         self._stopping = False
+        self._workers: list[tuple[threading.Thread, "Player"]] = []
+        self._workers_lock = threading.Lock()
 
     def serve_forever(self, lsock) -> None:
         """accept 迴圈：每個連線一條 thread；交握失敗記一筆後繼續，server 不掛。"""
@@ -49,14 +51,34 @@ class GameServer:
                 log(f"accept handshake failed: {err!r}")
                 continue
             player = Player(self, conn, addr)
-            threading.Thread(target=player.run, daemon=True).start()
+            thread = threading.Thread(target=player.run, daemon=True)
+            with self._workers_lock:
+                self._workers = [(t, p) for t, p in self._workers if t.is_alive()]
+                self._workers.append((thread, player))
+            thread.start()
 
     def shutdown(self) -> None:
+        """停止 accept，並關掉仍在線的 socket 讓 worker thread 收尾（收尾清理用）。"""
         self._stopping = True
+        with self._workers_lock:
+            workers = list(self._workers)
+        for _, player in workers:
+            player.alive = False
+            try:
+                player.sock.close()
+            except OSError:
+                pass
+
+    def join_workers(self, timeout: float = 2.0) -> None:
+        """等目前的連線 thread 結束（最多等 timeout 秒）；demo 收尾不用固定 sleep。"""
+        with self._workers_lock:
+            workers = list(self._workers)
+        for thread, _ in workers:
+            thread.join(timeout)
 
 
 class Lobby:
-    """配對佇列：依進入順序兩兩配對。共用資料只在鎖內動（L-2）。"""
+    """配對佇列：依進入順序兩兩配對。共用資料只在鎖內動（L-3）。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -75,17 +97,29 @@ class Lobby:
                 return
             self._waiting = None
             # 配對欄位全部在鎖內設好:先到的人若恰好在這個空檔斷線,
-            # leave() 一定看得到對手,不會漏送 OPPONENT_LEFT(競態修,L-4)
+            # leave() 一定看得到對手,不會漏送 OPPONENT_LEFT(競態修,L-6)
             match_id = secrets.token_hex(8)
             for seat, a, b in ((0, other, player), (1, player, other)):
                 a.seat = seat
                 a.match_id = match_id
                 a.opponent = b
-        other.send(_matched(match_id, 0, player.name))
-        player.send(_matched(match_id, 1, other.name))
+        self._notify_matched(other, _matched(match_id, 0, player.name))
+        self._notify_matched(player, _matched(match_id, 1, other.name))
+
+    def _notify_matched(self, target: "Player", msg: dict) -> None:
+        """送 MATCHED；對象已離開（或被 leave 拆局）就不送，送失敗當它離開善後。"""
+        with self._lock:
+            if target.opponent is None or not target.opponent.alive:
+                return
+        try:
+            target.send(msg)
+        except (OSError, TimeoutError) as err:
+            # 配對通知失敗不丟回新玩家的 thread，改走 leave 通知另一邊（L-3／L-6）
+            log(f"{getattr(target, 'addr', target.name)} matched send failed: {err!r}")
+            self.leave(target)
 
     def leave(self, player: "Player") -> None:
-        """連線結束的善後：離開等待佇列；在局內就通知對手並拆掉這一局（L-4）。"""
+        """連線結束的善後：離開等待佇列；在局內就通知對手並拆掉這一局（L-6）。"""
         with self._lock:
             if self._waiting is player:
                 self._waiting = None
@@ -98,7 +132,7 @@ class Lobby:
             try:
                 opponent.send({"type": "OPPONENT_LEFT", "reason": "disconnect"})
             except (OSError, TimeoutError):
-                pass   # 對手的 socket 可能也壞了,通知失敗就不再丟例外(L-4)
+                pass   # 對手的 socket 可能也壞了,通知失敗就不再丟例外(L-6)
 
 
 def _matched(match_id: str, seat: int, opponent: str) -> dict:
@@ -140,16 +174,18 @@ class Player:
                 self.server.lobby.wait_or_match(self)
                 self._serve()
         except netproto.ProtocolError as err:
-            # 格式錯誤或超過 64 KB：中斷這個連線，server 本身不掛（L-5）
+            # 格式錯誤或超過 64 KB：中斷這個連線，server 本身不掛（E-5）
             log(f"{self.addr} protocol error: {err}")
         except (netproto.ConnectionClosed, TimeoutError, OSError) as err:
             # 對方正常關閉或逾時：記一筆就好，善後交給 _close
-            log(f"{self.addr} connection ended: {err}")
+            # （server.shutdown() 主動關 socket 收尾時不記，demo 輸出才乾淨）
+            if not self.server._stopping:
+                log(f"{self.addr} connection ended: {err}")
         finally:
             self._close()
 
     def _handshake(self) -> bool:
-        """第一則訊息一定是 HELLO；版本不符回 ERROR 並關連線（L-1）。"""
+        """第一則訊息一定是 HELLO；版本不符回 ERROR 並關連線（L-2）。"""
         self.sock.settimeout(30.0)
         try:
             msg = netproto.recv_msg(self.sock)
@@ -177,7 +213,7 @@ class Player:
         return True
 
     def _serve(self) -> None:
-        """配對後的訊息迴圈（L-3～L-6）。"""
+        """配對後的訊息迴圈（L-4～L-7）。"""
         while self.alive:
             self.sock.settimeout(self.server.idle_timeout)
             try:
@@ -195,7 +231,7 @@ class Player:
                            "message": f"unknown type {kind!r}"})
 
     def _relay(self, msg: dict) -> None:
-        """RELAY 原封不動轉給同一局的對手（L-3）：不解讀 body 的內容。"""
+        """RELAY 原封不動轉給同一局的對手（L-4）：不解讀 body 的內容。"""
         body = msg.get("body")
         if not isinstance(body, dict):
             raise netproto.ProtocolError("RELAY has no body object")
@@ -208,7 +244,7 @@ class Player:
             opponent.send({"type": "RELAY", "body": body})
         except (OSError, TimeoutError) as err:
             # 對手連線已壞:當成對手離開善後,不把例外丟回送訊息方的 thread
-            # (丟出去的話 run() 會關掉沒做錯事的送訊息方;競態修,L-4)
+            # (丟出去的話 run() 會關掉沒做錯事的送訊息方;競態修,L-4/L-6)
             log(f"{opponent.addr} relay target gone: {err!r}")
             self.server.lobby.leave(opponent)
 
