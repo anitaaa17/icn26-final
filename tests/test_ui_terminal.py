@@ -101,6 +101,63 @@ def test_ask_fire_reprompts_on_already_fired():
     assert any("已經打過" in m for m in outputs)
 
 
+def test_ask_fire_uses_problem_fn_message():
+    """problem_fn 有傳就以它為準：顯示它回傳的原因並重新問，回 None 才接受。"""
+    known_water = ui.parse_coord("C5")
+    calls = []
+
+    def problem_fn(cell):
+        calls.append(cell)
+        if cell == known_water:
+            return "C5 在擊沉的船旁邊，一定是水域，換一格"
+        return None
+
+    inputs = iter(["C5", "D4"])
+    outputs = []
+    cell = ui.ask_fire(set(), input_fn=lambda _p: next(inputs),
+                       output_fn=outputs.append, problem_fn=problem_fn)
+    assert cell == 24
+    assert calls == [known_water, 24]
+    assert outputs == ["C5 在擊沉的船旁邊，一定是水域，換一格"]
+
+
+def test_ask_fire_problem_fn_overrides_fired_set():
+    """有 problem_fn 時 fired 不再用來判斷（由 rules.Game.fire_problem 統一負責）。"""
+    cell = ui.parse_coord("C5")
+    outputs = []
+    got = ui.ask_fire({cell}, input_fn=lambda _p: "C5",
+                      output_fn=outputs.append, problem_fn=lambda c: None)
+    assert got == cell
+    assert outputs == []
+
+
+def test_ask_fire_problem_fn_rejects_even_if_not_in_fired():
+    inputs = iter(["C5", "D4"])
+    outputs = []
+    got = ui.ask_fire(set(), input_fn=lambda _p: next(inputs),
+                      output_fn=outputs.append,
+                      problem_fn=lambda c: "已經打過了" if c == 30 else None)
+    assert got == 24
+    assert outputs == ["已經打過了"]
+
+
+def test_ask_fire_bad_format_still_checked_before_problem_fn():
+    """格式錯（parse_coord 失敗）先提示「看不懂」，不會把 None 丟給 problem_fn。"""
+    seen = []
+    inputs = iter(["88", "C5"])
+
+    def problem_fn(cell):
+        seen.append(cell)
+        return None
+
+    outputs = []
+    got = ui.ask_fire(set(), input_fn=lambda _p: next(inputs),
+                      output_fn=outputs.append, problem_fn=problem_fn)
+    assert got == 30
+    assert seen == [30]
+    assert len(outputs) == 1 and "看不懂" in outputs[0]
+
+
 # ---------- 畫面（U-1/U-1a/U-1b/U-2） ----------
 
 def example_board() -> list[int]:

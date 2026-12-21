@@ -225,17 +225,26 @@ def _board_from_placements(placements: list[tuple], size: int = BOARD_SIZE) -> l
 
 
 def ask_fire(fired: set[int], size: int = BOARD_SIZE, *, frame_fn=None,
-             input_fn=input, output_fn=print) -> int:
+             input_fn=input, output_fn=print, problem_fn=None) -> int:
     """問開火座標（U-3）：格式錯或打過的格子會提示重新輸入，回傳合法的格子索引。
 
     frame_fn：全螢幕模式下提供目前畫面——每次錯誤重畫一幀＋單行提示，
     同時最多一個提示、不堆串；非全螢幕照舊只印錯誤一行。
+
+    problem_fn(cell)：規則層的開火前檢查（S13 的 rules.Game.fire_problem）——
+    回傳原因字串就顯示原因並重新輸入，回傳 None 就接受。有傳 problem_fn 時以它為準
+    （同時涵蓋「已經打過了」和「在擊沉的船旁邊，一定是水域」兩種提示），
+    沒傳才照舊用 fired 擋重複的格子。
     """
     while True:
         line = input_fn("開火 > ").strip()
         cell = parse_coord(line, size)
         if cell is None:
             msg = f"看不懂「{line}」，請輸入像 C5 這樣（欄 A–G＋列 1–{size}）"
+        elif problem_fn is not None:
+            msg = problem_fn(cell)
+            if msg is None:
+                return cell
         elif cell in fired:
             msg = f"{line.strip().upper()} 已經打過了，換一格"
         else:
