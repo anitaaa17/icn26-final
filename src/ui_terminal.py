@@ -69,7 +69,8 @@ def render_placement(board: list[int], remaining: list[int],
     for i, v in enumerate(board):
         if v:
             glyphs[i] = GLYPH_SHIP
-    lines = [f"【擺船階段】還沒擺：{_fleet_text(remaining)}"]
+    # 標題用「【擺船】」而非「【擺船階段】」，五艘全列時顯示寬度 77 欄（<=80）
+    lines = [f"【擺船】還沒擺：{_fleet_text(remaining)}"]
     lines += _grid(glyphs, size)
     lines += ["輸入起點與方向（如 B3 H），或輸入 R 隨機擺放"]
     return "\n".join(lines)
@@ -214,8 +215,9 @@ def ask_fire(fired: set[int], size: int = BOARD_SIZE, *, frame_fn=None,
     同時最多一個提示、不堆串；非全螢幕照舊只印錯誤一行。
 
     problem_fn(cell)：呼叫端包好的開火前檢查，例如
-    problem_fn=lambda c: game.fire_problem(game.seat, c)。注意 S13 的
-    rules.Game.fire_problem(shooter, cell) 要兩個參數，不能直接傳 game.fire_problem。
+    problem_fn=lambda c: session.game.fire_problem(session.seat, c)
+    （rules.Game 沒有 seat 屬性；shooter 由呼叫端提供，如 session.seat／my_seat）。
+    注意 S13 的 rules.Game.fire_problem(shooter, cell) 要兩個參數，不能直接傳 game.fire_problem。
     回傳原因字串就顯示原因並重新輸入，回傳 None 就接受。有傳 problem_fn 時以它為準
     （同時涵蓋「已經打過了」和「在擊沉的船旁邊，一定是水域」兩種提示），
     沒傳才照舊用 fired 擋重複的格子。所有非 None 的原因都會重新問，所以狀態類的

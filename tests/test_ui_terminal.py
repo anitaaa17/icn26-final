@@ -216,6 +216,13 @@ def example_board() -> list[int]:
     ])
 
 
+def test_render_placement_initial_frame_fits_80_columns():
+    """五艘船全列時的擺船畫面（含標題）不超過 80 顯示欄。"""
+    text = ui.render_placement(ui.rules.empty_board() if hasattr(ui, "rules") else [0] * 49,
+                               [5, 4, 3, 2, 1])
+    assert max(ui._display_width(line) for line in text.splitlines()) <= 80
+
+
 def test_render_placement_shows_ships_and_water():
     text = ui.render_placement(example_board(), [4, 3])
     assert "□" in text and "~" in text

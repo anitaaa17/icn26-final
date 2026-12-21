@@ -16,7 +16,7 @@ import ui_terminal as ui  # noqa: E402
 def demo_placement() -> None:
     """擺船階段（U-1）：只顯示自己的盤面（放大），邊擺邊更新船位。"""
     print("=" * 46)
-    print("畫面 1：擺船階段（假輸入 B3 H 逐艘擺，或 R 隨機）")
+    print("畫面 1：擺船階段（假輸入 A1 H 逐艘擺，或 R 隨機）")
     print("=" * 46)
     # 模擬逐艘輸入，每擺一艘就把畫面印一次（U-1：邊擺邊更新）
     answers = iter(["A1 H", "G1 V", "A3 H", "A5 V", "E5 V"])
@@ -58,7 +58,7 @@ def demo_battle() -> None:
     opp_sea.update({c: "sunk" for c in sunk_cells})
     opp_sea.update({c: "water" for c in rules.ring(sunk_cells, ui.BOARD_SIZE)})
     status = ("輪到你│上一槍 C5 擊沉（2 號艦）│"
-              "你擊沉 1/5 艘、剩 14 格│對手擊沉 1/5 艘、剩 13 格")
+              "你擊沉 1/5 艘、剩 13 格│對手擊沉 1/5 艘、剩 12 格")
     print(ui.render_battle(status, board, own_shots, opp_sea))
 
 
