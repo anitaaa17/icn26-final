@@ -114,8 +114,11 @@ def render_battle(status: str, own_board: list[int], own_shots: dict[int, int],
                  "water": GLYPH_WATER}.get(mark, GLYPH_UNKNOWN)
         opp_glyphs.append(glyph)
     opp_lines = _grid(opp_glyphs, size)
-    # 戰況用「｜」或「│」分項，每項一行（終端機才不會折行擠到盤面）
-    status_lines = ["【戰況】", *status.replace("｜", "│").replace("\n", "│").split("│")]
+    # 戰況用「｜」或「│」分項，每項一行；太長的項目依顯示寬度折行（最多 60 格，
+    # 加上右欄盤面 16 格與間距仍不超過 80 欄，終端機才不會折行擠到盤面）
+    status_lines = ["【戰況】"]
+    for item in status.replace("｜", "│").replace("\n", "│").split("│"):
+        status_lines.extend(_wrap_display(item, 60))
     # 左：戰況；右：自己盤面，兩邊併排（用顯示寬度算，中文才不會把右欄擠歪）
     width = max(_display_width(ln) for ln in status_lines) + 4
     top = []
@@ -143,6 +146,8 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
     validate(board, ship_id, start, horizontal) 是合法性檢查（G-3、G-3a），
     可直接傳 S03 的 rules.place_ship（不合法丟 PlacementError 並附原因）；
     沒傳就用這裡的基本檢查（重疊、相鄰、超出盤面）。
+    注意：這裡沿用 UI 的長度約定（船編號＝長度、預設 7×7）；config.FLEET 改成
+    編號≠長度或 size 不是 7 時，validate 要自行包一層帶 size/fleet 的 rules.place_ship。
     """
     placements: list[tuple] = []
     taken: set[int] = set()
@@ -152,7 +157,7 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
         sid = todo[0]
         frame = render_placement(_board_from_placements(placements, size), todo, size)
         output_fn(_refresh(frame + (f"\n{msg}" if msg else "")))
-        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：輸入起點與方向，例如 B3 H（橫）/ V（直），或輸入 R 隨機擺放 > ").strip()
+        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：起點＋方向 [B3 H／V；R 隨機] > ").strip()
         if line.upper() == "R":
             return None
         parts = line.split()
@@ -208,16 +213,20 @@ def ask_fire(fired: set[int], size: int = BOARD_SIZE, *, frame_fn=None,
     frame_fn：全螢幕模式下提供目前畫面——每次錯誤重畫一幀＋單行提示，
     同時最多一個提示、不堆串；非全螢幕照舊只印錯誤一行。
 
-    problem_fn(cell)：規則層的開火前檢查（S13 的 rules.Game.fire_problem）——
+    problem_fn(cell)：呼叫端包好的開火前檢查，例如
+    problem_fn=lambda c: game.fire_problem(game.seat, c)。注意 S13 的
+    rules.Game.fire_problem(shooter, cell) 要兩個參數，不能直接傳 game.fire_problem。
     回傳原因字串就顯示原因並重新輸入，回傳 None 就接受。有傳 problem_fn 時以它為準
     （同時涵蓋「已經打過了」和「在擊沉的船旁邊，一定是水域」兩種提示），
-    沒傳才照舊用 fired 擋重複的格子。
+    沒傳才照舊用 fired 擋重複的格子。所有非 None 的原因都會重新問，所以狀態類的
+    永久錯誤（對局結束、還沒輪到你）要由呼叫端先擋下。
     """
+    last_col = chr(ord("A") + size - 1)
     while True:
         line = input_fn("開火 > ").strip()
         cell = parse_coord(line, size)
         if cell is None:
-            msg = f"看不懂「{line}」，請輸入像 C5 這樣（欄 A–G＋列 1–{size}）"
+            msg = f"看不懂「{line}」，請輸入像 C5 這樣（欄 A–{last_col}＋列 1–{size}）"
         elif problem_fn is not None:
             msg = problem_fn(cell)
             if msg is None:
@@ -283,6 +292,22 @@ def exit_screen() -> None:
 def _display_width(text: str) -> int:
     """一行文字的終端機顯示寬度（中文等寬字元算 2 格），補空白時用。"""
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def _wrap_display(text: str, limit: int) -> list[str]:
+    """依顯示寬度把一行文字折成多行（中文算 2 格）；空字串回一個空行。"""
+    lines: list[str] = []
+    cur: list[str] = []
+    width = 0
+    for ch in text:
+        w = _display_width(ch)
+        if cur and width + w > limit:
+            lines.append("".join(cur))
+            cur, width = [], 0
+        cur.append(ch)
+        width += w
+    lines.append("".join(cur))
+    return lines
 
 
 def _refresh(text: str) -> str:

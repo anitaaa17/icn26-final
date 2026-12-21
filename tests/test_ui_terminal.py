@@ -1,3 +1,4 @@
+import rules
 import ui_terminal as ui
 
 
@@ -158,6 +159,33 @@ def test_ask_fire_problem_fn_rejects_even_if_not_in_fired():
     assert outputs == ["已經打過了"]
 
 
+def test_ask_fire_problem_fn_with_real_rules_game():
+    """接真的 rules.Game.fire_problem（用 lambda 綁 seat）：重複格與已知水域提示不同。"""
+    game = rules.Game(first=0)
+    e5 = ui.parse_coord("E5")
+    d4 = ui.parse_coord("D4")
+    game.apply_shot(0, e5, 1)   # 打中 1 號艦並擊沉 → E5 周圍一圈（含 D4）是已知水域
+    assert game.fire_problem(0, e5) == "E5 已經打過了，換一格"
+    assert game.fire_problem(0, d4) == "D4 在擊沉的船旁邊，一定是水域，換一格"
+    inputs = iter(["E5", "D4", "A1"])
+    outputs = []
+    got = ui.ask_fire(set(), input_fn=lambda _p: next(inputs), output_fn=outputs.append,
+                      problem_fn=lambda c: game.fire_problem(0, c))
+    assert got == ui.parse_coord("A1")
+    assert outputs == ["E5 已經打過了，換一格",
+                       "D4 在擊沉的船旁邊，一定是水域，換一格"]
+
+
+def test_ask_fire_bad_format_hint_uses_size():
+    """自訂 size 時提示的欄位範圍也要跟著變（不是寫死 A–G）。"""
+    inputs = iter(["I1", "H1"])
+    outputs = []
+    got = ui.ask_fire(set(), size=8, input_fn=lambda _p: next(inputs),
+                      output_fn=outputs.append)
+    assert got == 7   # H1
+    assert "A–H" in outputs[0] and "A–G" not in outputs[0]
+
+
 def test_ask_fire_bad_format_still_checked_before_problem_fn():
     """格式錯（parse_coord 失敗）先提示「看不懂」，不會把 None 丟給 problem_fn。"""
     seen = []
@@ -232,6 +260,31 @@ def test_render_battle_splits_status_and_aligns_cjk():
     # 每行（左欄補空白＋右欄盤面）的顯示寬度一致 → 右欄對齊
     widths = {ui._display_width(ln.rstrip()) for ln in top}
     assert len(widths) == 1, widths
+
+
+def test_render_battle_splits_fullwidth_bar_and_keeps_board_column():
+    """S06 client 傳的是全形「｜」；每行右欄盤面要從同一欄開始。"""
+    board = example_board()
+    status = "輪到你｜上一槍：C5 擊沉 2 號艦｜你：1/5｜對手：0/5"
+    text = ui.render_battle(status, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    for part in ("輪到你", "上一槍：C5 擊沉 2 號艦", "你：1/5", "對手：0/5"):
+        assert any(ln.startswith(part) for ln in top), part
+    # 每一行右欄都是同一份自己盤面（同一欄開始、同樣寬度）→ 右欄沒有被中文擠歪
+    own_lines = ui._grid(ui.own_glyphs(board, {}))
+    assert len(top) == len(own_lines)
+    for ln, right in zip(top, own_lines):
+        assert ln.endswith(right), (ln, right)
+    assert len({ui._display_width(ln) for ln in top}) == 1
+
+
+def test_render_battle_wraps_overlong_status_item():
+    """超過 60 格的戰況項目會折行，整行寬度不超過 80 欄。"""
+    board = example_board()
+    text = ui.render_battle("長" * 80, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    assert sum(1 for ln in top if "長" in ln) == 3   # 60 格一行 → 160 格折成 3 行
+    assert max(ui._display_width(ln) for ln in top) <= 80
 
 
 def test_render_game_over():
