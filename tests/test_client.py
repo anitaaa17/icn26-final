@@ -4,6 +4,7 @@ Run with pytest after S05 (ui_terminal.py) is available.
 No listening port or certificate is required.
 """
 import queue
+import socket
 import threading
 import unittest
 from collections import deque
@@ -119,9 +120,50 @@ class TestClient(unittest.TestCase):
     def test_duplicate_shot_rejected(self):
         session = self.session(relay("REPLY", 3, cell=0, value=5, nonce=self.nonces[0]))
         session.fire(0)
-        with self.assertRaises(rules.RuleError):
+        with self.assertRaises(rules.RuleError) as ctx:
             session.fire(0)
+        self.assertIn("已經打過了", str(ctx.exception))
         self.assertEqual(len(session.client.sent), 2)
+
+    def test_known_water_shot_rejected_with_reason(self):
+        # 打中 E5 的 1 號船 → 周圍一圈變成已知水域(D4=24 在圈內);打 D4 被擋且不送 FIRE。
+        session = self.session(relay("REPLY", 3, cell=32, value=1, nonce=self.nonces[32]))
+        session.fire(32)
+        self.assertIn(24, session.game.known_water(1))
+        sent_before = len(session.client.sent)
+        with self.assertRaises(rules.RuleError) as ctx:
+            session.fire(24)
+        self.assertIn("一定是水域", str(ctx.exception))
+        self.assertEqual(len(session.client.sent), sent_before)
+
+    def test_play_ask_fire_uses_fire_problem(self):
+        session = self.session(relay("REPLY", 3, cell=32, value=1, nonce=self.nonces[32]))
+        session.fire(32)
+        logs = []
+        inputs = iter(["D4", "A1"])
+        # D4 是已知水域 → ask_fire 印提示重問;A1 合法送出 FIRE 後腳本沒有 REPLY → 結束迴圈
+        with self.assertRaises((IndexError, netproto.ProtocolError, rules.RuleError)):
+            session.play(input_fn=lambda _p: next(inputs), output_fn=logs.append)
+        self.assertTrue(any("一定是水域" in line for line in logs), logs)
+        self.assertEqual(session.client.sent[-1]["body"]["cell"], 0)
+
+    def test_protocol_version_is_integer_one(self):
+        # docs/PROTOCOL.md:HELLO.version 是 JSON 整數 1(不是字串 "1")
+        self.assertIs(type(client.PROTOCOL_VERSION), int)
+        self.assertEqual(client.PROTOCOL_VERSION, 1)
+
+    def test_join_lobby_sends_integer_version(self):
+        a, b = socket.socketpair()
+        try:
+            lobby = client.LobbyClient(a)
+            lobby.send({"type": "HELLO", "name": "x",
+                        "version": client.PROTOCOL_VERSION})
+            hello = netproto.recv_msg(b)
+        finally:
+            a.close()
+            b.close()
+        self.assertIs(type(hello["version"]), int)
+        self.assertEqual(hello["version"], 1)
 
     def test_invalid_final_reveal_changes_winner(self):
         # A hash-valid but illegal fleet, or a hash-invalid reveal.

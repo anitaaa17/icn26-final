@@ -14,8 +14,8 @@ import netproto
 import rules
 import ui_terminal as ui
 
-# Matches S02 commit 82841d4. Reconfirm after the version PR is merged.
-PROTOCOL_VERSION = "1"
+# HELLO.version：JSON 整數 1（docs/PROTOCOL.md）
+PROTOCOL_VERSION = 1
 
 
 class LobbyClient:
@@ -229,9 +229,11 @@ class MatchSession:
                       "MY_TURN" if self.game.turn == self.seat else "THEIR_TURN")
 
     def fire(self, cell: int, *, output_fn=print) -> None:
-        if (self.state != "MY_TURN" or type(cell) is not int
-                or not self.game.can_fire(self.seat, cell) or cell in self.opp_sea):
+        if self.state != "MY_TURN":
             raise rules.RuleError("不合法的開火")
+        problem = self.game.fire_problem(self.seat, cell)
+        if problem is not None:
+            raise rules.RuleError(problem)
         self.send_game("FIRE", cell=cell)
         self.state = "WAIT_REPLY"
         body = self.receive_game("REPLY")
@@ -257,7 +259,9 @@ class MatchSession:
             output_fn(self.render())
             if self.state == "MY_TURN":
                 cell = ui.ask_fire(set(self.opp_sea), config.BOARD_SIZE,
-                                   frame_fn=self.render, input_fn=input_fn, output_fn=output_fn)
+                                   frame_fn=self.render, input_fn=input_fn,
+                                   output_fn=output_fn,
+                                   problem_fn=lambda c: self.game.fire_problem(self.seat, c))
                 try:
                     self.fire(cell, output_fn=output_fn)
                 except (commitment.CommitError, rules.CheatError) as exc:
