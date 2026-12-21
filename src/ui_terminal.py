@@ -6,19 +6,15 @@
 S06 的 client 把真實狀態餵進 render_*，把 ask_* 的回傳值送去 server。
 輸入錯誤（U-3）只在這裡提示重新輸入，不會把錯的東西送出去。
 
-S03 的 config/rules merge 之後會自動改用它們的數值（try/except 先留退路）。
+數值和座標、船格計算直接用 S03 的 config/rules（畫面層不重複一套規則）。
 """
 
 import os
 import sys
 import unicodedata
 
-# S03 merge 後會自動改用 config 的數值；merge 前用同值的 fallback，畫面照常能跑
-try:
-    from config import BOARD_SIZE, SHIP_NAMES
-except ImportError:  # pragma: no cover - S03 merge 前的 fallback
-    BOARD_SIZE = 7
-    SHIP_NAMES = {1: "潛艇", 2: "驅逐艦", 3: "巡洋艦", 4: "戰艦", 5: "航空母艦"}
+import rules
+from config import BOARD_SIZE, SHIP_NAMES
 
 # 盤面符號（U-1b：○ 未命中、✕ 命中、█ 已擊沉、~ 水域）
 GLYPH_WATER = "~"
@@ -29,49 +25,27 @@ GLYPH_SUNK = "█"
 GLYPH_UNKNOWN = "·"   # 對方海域還沒打過的格子（U-1a：一開始全空白）
 
 
-# ---------- 座標 ----------
+# ---------- 座標（邏輯在 S03 的 rules，這裡保留畫面層的寬鬆介面） ----------
 
 def parse_coord(text: str, size: int = BOARD_SIZE) -> int | None:
     """把 'C5' 這種輸入轉成格子索引；看不懂回 None（U-3 由呼叫端提示重輸）。"""
-    text = text.strip().upper()
-    if len(text) < 2 or not text[0].isalpha() or not text[1:].isdigit():
+    try:
+        return rules.to_index(text, size)
+    except (ValueError, AttributeError):
         return None
-    col = ord(text[0]) - ord("A")
-    if col < 0 or col >= size:
-        return None
-    row = int(text[1:]) - 1
-    if not 0 <= row < size:
-        return None
-    return row * size + col
 
 
 def to_coord(index: int, size: int = BOARD_SIZE) -> str:
     """格子索引轉回座標字串，例如 30 -> 'C5'。"""
-    return f"{chr(ord('A') + index % size)}{index // size + 1}"
+    return rules.to_coord(index, size)
 
 
 def ship_cells(start: int, length: int, horizontal: bool, size: int = BOARD_SIZE) -> list[int]:
-    """從 start 往右（橫）或往下（直）取 length 格；超過盤面會回傳不完整清單，由呼叫端擋。"""
-    row, col = divmod(start, size)
-    if horizontal:
-        cells = [row * size + col + i for i in range(length)]
-        return cells if col + length <= size else []
-    cells = [start + i * size for i in range(length)]
-    return cells if row + length <= size else []
-
-
-def _neighbors8(index: int, size: int) -> list[int]:
-    """index 周圍一圈（含斜角）的格子（G-3a 用）。"""
-    row, col = divmod(index, size)
-    out = []
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            if dr == 0 and dc == 0:
-                continue
-            r, c = row + dr, col + dc
-            if 0 <= r < size and 0 <= c < size:
-                out.append(r * size + c)
-    return out
+    """從 start 往右（橫）或往下（直）取 length 格；超過盤面回傳空清單，由呼叫端擋。"""
+    try:
+        return rules.ship_cells(start, length, horizontal, size)
+    except ValueError:
+        return []
 
 
 # ---------- 畫面 ----------
@@ -95,7 +69,7 @@ def render_placement(board: list[int], remaining: list[int],
     for i, v in enumerate(board):
         if v:
             glyphs[i] = GLYPH_SHIP
-    lines = [f"【擺船階段】還沒擺：{'、'.join(f'{sid} {SHIP_NAMES[sid]}({sid})' for sid in remaining) or '無'}"]
+    lines = [f"【擺船階段】還沒擺：{_fleet_text(remaining)}"]
     lines += _grid(glyphs, size)
     lines += ["輸入起點與方向（如 B3 H），或輸入 R 隨機擺放"]
     return "\n".join(lines)
@@ -140,14 +114,15 @@ def render_battle(status: str, own_board: list[int], own_shots: dict[int, int],
                  "water": GLYPH_WATER}.get(mark, GLYPH_UNKNOWN)
         opp_glyphs.append(glyph)
     opp_lines = _grid(opp_glyphs, size)
-    status_lines = ["【戰況】", status]
-    # 左：戰況；右：自己盤面，兩邊併排
-    width = max(len(ln) for ln in status_lines) + 4
+    # 戰況用「｜」或「│」分項，每項一行（終端機才不會折行擠到盤面）
+    status_lines = ["【戰況】", *status.replace("｜", "│").replace("\n", "│").split("│")]
+    # 左：戰況；右：自己盤面，兩邊併排（用顯示寬度算，中文才不會把右欄擠歪）
+    width = max(_display_width(ln) for ln in status_lines) + 4
     top = []
     for i in range(max(len(status_lines), len(own_lines))):
         left = status_lines[i] if i < len(status_lines) else ""
         right = own_lines[i] if i < len(own_lines) else ""
-        top.append(left.ljust(width) + right)
+        top.append(left + " " * max(0, width - _display_width(left)) + right)
     top.append("")
     top.append("【對方海域】")
     top += opp_lines
@@ -165,7 +140,8 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
                   input_fn=input, output_fn=print) -> list[tuple] | None:
     """逐艘問擺船，回傳 [(船編號, 起點索引, 是否橫放), ...]；輸入 R 回 None（交給呼叫端隨機擺）。
 
-    validate(cells) 是合法性檢查（G-3、G-3a），S03 merge 後傳 rules.validate_fleet，
+    validate(board, ship_id, start, horizontal) 是合法性檢查（G-3、G-3a），
+    可直接傳 S03 的 rules.place_ship（不合法丟 PlacementError 並附原因）；
     沒傳就用這裡的基本檢查（重疊、相鄰、超出盤面）。
     """
     placements: list[tuple] = []
@@ -186,10 +162,18 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
         if cells is None:
             msg = f"看不懂「{line}」，請輸入像 B3 H（起點＋H 橫放/V 直放）"
             continue
-        bad = _placement_error(cells, taken, size, validate)
-        if bad:
-            msg = f"{bad}，重新輸入"
-            continue
+        if validate is not None:
+            try:
+                validate(_board_from_placements(placements, size), sid, start,
+                         direction == "H")
+            except ValueError as err:
+                msg = f"{err}，重新輸入"
+                continue
+        else:
+            bad = _placement_error(cells, taken, size)
+            if bad:
+                msg = f"{bad}，重新輸入"
+                continue
         placements.append((sid, start, direction == "H"))
         taken.update(cells)
         todo.pop(0)
@@ -197,21 +181,14 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
     return placements
 
 
-def _placement_error(cells: list[int], taken: set[int], size: int, validate) -> str | None:
-    """擺船合法性（G-3、G-3a）；validate 有傳就用它，沒傳用基本檢查。"""
-    if validate is not None:
-        try:
-            validate(cells)
-        except ValueError as err:
-            return str(err)
-        return None
+def _placement_error(cells: list[int], taken: set[int], size: int) -> str | None:
+    """沒傳 validate 時的基本擺船檢查（G-3、G-3a）：重疊、相鄰、超出盤面。"""
     if not cells:
         return "船超出盤面"
     if taken & set(cells):
         return "船疊在一起了"
-    for c in cells:
-        if any(n in taken for n in _neighbors8(c, size)):
-            return "跟別艘船相鄰了（連斜角也不行）"
+    if any(n in taken for n in rules.ring(cells, size)):
+        return "跟別艘船相鄰了（連斜角也不行）"
     return None
 
 

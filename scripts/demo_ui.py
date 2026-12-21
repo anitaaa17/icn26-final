@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+import rules  # noqa: E402
 import ui_terminal as ui  # noqa: E402
 
 
@@ -50,15 +51,12 @@ def demo_battle() -> None:
     # 對手打我們：D4 打水；A3/B3/C3 三格全中 3 號艦（已擊沉）
     own_shots = {ui.parse_coord("D4"): 0,
                  ui.parse_coord("A3"): 3, ui.parse_coord("B3"): 3, ui.parse_coord("C3"): 3}
-    # 我們打對方：D1、B4 先打水；C4 命中、C5 擊沉 2 號艦（C4–C5）
-    # 擊沉後該船周圍一圈自動標成水（U-1b，覆蓋掉之前 B4 的 ○）
-    opp_sea = {ui.parse_coord("D1"): "miss",
-               ui.parse_coord("C4"): "hit", ui.parse_coord("C5"): "sunk",
-               ui.parse_coord("B3"): "water", ui.parse_coord("C3"): "water",
-               ui.parse_coord("D3"): "water", ui.parse_coord("D4"): "water",
-               ui.parse_coord("B5"): "water", ui.parse_coord("D5"): "water",
-               ui.parse_coord("B6"): "water", ui.parse_coord("C6"): "water",
-               ui.parse_coord("D6"): "water"}
+    # 我們打對方：D1 先打水；C4、C5 擊沉 2 號艦 → 整艘 █、
+    # 周圍一圈用 S03 的 rules.ring 自動標水（U-1b，含 B4）
+    sunk_cells = [ui.parse_coord("C4"), ui.parse_coord("C5")]
+    opp_sea = {ui.parse_coord("D1"): "miss"}
+    opp_sea.update({c: "sunk" for c in sunk_cells})
+    opp_sea.update({c: "water" for c in rules.ring(sunk_cells, 7)})
     status = ("輪到你│上一槍 C5 擊沉（2 號艦）│"
               "你擊沉 1/5 艘、剩 14 格│對手擊沉 1/5 艘、剩 13 格")
     print(ui.render_battle(status, board, own_shots, opp_sea))
