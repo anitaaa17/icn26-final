@@ -146,7 +146,7 @@ def demo(name: str, port: int) -> None:
     fired: set[int] = set()
     water_cells: set[int] = set()   # 擊沉周圍標過水的格子
     q_reply: "queue.Queue[dict]" = queue.Queue()
-    opp_ready = {"ok": False}
+    opp_ready = False
     last = ""
 
     def status_now(extra: str = "") -> str:
@@ -197,6 +197,8 @@ def demo(name: str, port: int) -> None:
                 k = body.get("type")
                 if k == "READY":
                     opp_ready = True
+                elif k == "REPLY":
+                    q_reply.put(body)   # 對方回我的開火結果,交給主 thread 驗算
                 elif k == "FIRE":
                     cell = body.get("cell", -1)
                     value = board[cell] if isinstance(cell, int) and 0 <= cell < len(board) else 0
