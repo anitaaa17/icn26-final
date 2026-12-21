@@ -10,7 +10,7 @@ import pytest
 
 import echo_demo
 import netproto
-from netproto import HEADER, MAX_MSG, ConnectionClosed, FrameDecoder, ProtocolError
+from netproto import HEADER, MAX_DEPTH, MAX_MSG, ConnectionClosed, FrameDecoder, ProtocolError
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("gen_cert", ROOT / "scripts" / "gen_cert.py")
@@ -214,6 +214,178 @@ def test_client_rejects_server_with_other_cert(certs, tmp_path):
             netproto.connect("127.0.0.1", port, cafile=other_cert)
     finally:
         shutdown()
+
+
+@needs_openssl
+def test_tls_concurrent_recv_and_send_are_serialized(certs):
+    """同一條 TLS 連線：一個 thread 在 recv 等資料時，其他 thread 送訊息不會相撞。"""
+    cert, key = certs
+    port, shutdown = run_echo_server(netproto.server_context(cert, key))
+    try:
+        with netproto.connect("127.0.0.1", port, cafile=cert) as sock:
+            got = []
+            errors = []
+            lock = threading.Lock()
+
+            def reader():
+                try:
+                    for _ in range(60):
+                        msg = netproto.recv_msg(sock)
+                        with lock:
+                            got.append(msg)
+                except Exception as exc:   # noqa: BLE001
+                    with lock:
+                        errors.append(exc)
+
+            def sender(kind: str):
+                try:
+                    for i in range(30):
+                        netproto.send_msg(sock, {"type": kind, "t": i})
+                        time.sleep(0.002)
+                except Exception as exc:   # noqa: BLE001
+                    with lock:
+                        errors.append(exc)
+
+            reader_thread = threading.Thread(target=reader, daemon=True)
+            reader_thread.start()
+            time.sleep(0.05)   # 讓 reader 卡在 recv_msg 等資料
+            senders = [threading.Thread(target=sender, args=(kind,), daemon=True)
+                       for kind in ("SAY", "PING")]
+            for t in senders:
+                t.start()
+            for t in senders:
+                t.join(10)
+            reader_thread.join(10)
+            assert not errors, errors
+            assert len(got) == 60, len(got)
+    finally:
+        shutdown()
+
+
+
+# ---------- 格式錯誤 / 併發 / 逾時邊界 ----------
+
+def test_encode_rejects_lone_surrogate():
+    """JSON 轉義可解出孤代理字元，但無法重新編成 UTF-8：要丟 ProtocolError 而不是 UnicodeEncodeError。"""
+    with pytest.raises(ProtocolError):
+        netproto.encode({"type": "HELLO", "name": "\ud800"})
+
+
+def test_decode_rejects_deeply_nested_json():
+    payload = b'{"type":"X","a":' + b"[" * 2000 + b"]" * 2000 + b"}"
+    with pytest.raises(ProtocolError):
+        netproto.decode_payload(payload)
+
+
+def test_encode_rejects_deeply_nested_object():
+    nested = []
+    for _ in range(MAX_DEPTH + 1):
+        nested = [nested]
+    with pytest.raises(ProtocolError, match="nested too deeply"):
+        netproto.encode({"type": "X", "a": nested})
+
+
+def test_nesting_check_ignores_brackets_inside_strings():
+    msg = {"type": "X", "pad": "[" * 100 + "]" * 100}
+    data = netproto.encode(msg)
+    assert netproto.decode_payload(data[HEADER.size:]) == msg
+
+
+@needs_openssl
+def test_tls_recv_timeout_is_idle_between_chunks(certs):
+    """TLS recv 的 timeout 是每段等待資料的閒置上限，不是整則訊息的 deadline。"""
+    cert, key = certs
+    data = netproto.encode({"type": "X"})
+    lsock = netproto.listen("127.0.0.1", 0)
+    server_errors = []
+    done = threading.Event()
+
+    def serve_one():
+        try:
+            conn, _ = lsock.accept()
+            tls = netproto.wrap_server(conn, netproto.server_context(cert, key))
+            try:
+                for i in range(len(data)):
+                    tls.sendall(data[i:i + 1])
+                    time.sleep(0.05)
+                done.wait(3)   # 保持連線開著，讓 client 驗「沒資料會逾時」
+            finally:
+                netproto.close_socket(tls)
+        except Exception as exc:   # noqa: BLE001
+            server_errors.append(exc)
+
+    thread = threading.Thread(target=serve_one, daemon=True)
+    thread.start()
+    try:
+        with netproto.connect("127.0.0.1", lsock.getsockname()[1], cafile=cert) as sock:
+            sock.settimeout(0.3)
+            # 16 bytes * 0.05s ≈ 0.8s > 0.3s，但每次間隔都 < 0.3s → 應收完整則
+            assert netproto.recv_msg(sock) == {"type": "X"}
+            sock.settimeout(0.15)
+            with pytest.raises(TimeoutError):
+                netproto.recv_msg(sock)   # 真的沒資料時仍會逾時
+    finally:
+        done.set()
+        lsock.close()
+        thread.join(3)
+    assert not server_errors, server_errors
+
+
+@needs_openssl
+def test_tls_close_does_not_wait_for_blocked_sender(certs):
+    """對面不讀時 send_msg 卡在等可寫；close_socket() 仍要立刻返回，送出端收到例外。"""
+    cert, key = certs
+    lsock = netproto.listen("127.0.0.1", 0)
+    accepted = {}
+    ready = threading.Event()
+    stop = threading.Event()
+
+    def serve_one():
+        try:
+            conn, _ = lsock.accept()
+            tls = netproto.wrap_server(conn, netproto.server_context(cert, key))
+            accepted["sock"] = tls
+            ready.set()
+            stop.wait(5)   # 不讀任何資料，讓 client 的 send buffer 塞滿
+        except Exception as exc:   # noqa: BLE001
+            accepted["err"] = exc
+        finally:
+            ready.set()
+            sock_obj = accepted.get("sock")
+            if sock_obj is not None:
+                netproto.close_socket(sock_obj)
+
+    server_thread = threading.Thread(target=serve_one, daemon=True)
+    server_thread.start()
+    sock = netproto.connect("127.0.0.1", lsock.getsockname()[1], cafile=cert)
+    assert ready.wait(3)
+    errors = []
+
+    def flood():
+        try:
+            for _ in range(200):
+                netproto.send_msg(sock, {"type": "SAY", "pad": "x" * 60000})
+        except Exception as exc:   # noqa: BLE001
+            errors.append(exc)
+
+    sender = threading.Thread(target=flood, daemon=True)
+    sender.start()
+    try:
+        time.sleep(0.3)
+        assert sender.is_alive(), "send buffer 沒有塞滿，測試無法驗證阻塞情境"
+        started = time.monotonic()
+        netproto.close_socket(sock)
+        elapsed = time.monotonic() - started
+        sender.join(3)
+        assert elapsed < 1.0, f"close_socket 被阻塞的 send 卡住 {elapsed:.2f}s"
+        assert not sender.is_alive()
+        assert errors and isinstance(
+            errors[0], (netproto.ConnectionClosed, OSError)), errors
+    finally:
+        stop.set()
+        lsock.close()
+        netproto.close_socket(sock)
+        server_thread.join(3)
 
 
 def test_no_tls_echo_roundtrip():
