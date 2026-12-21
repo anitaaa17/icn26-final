@@ -97,11 +97,7 @@ class LobbyClient:
 
     def close(self) -> None:
         self.stop.set()
-        try:
-            self.sock.shutdown(2)
-        except OSError:
-            pass
-        self.sock.close()
+        netproto.close_socket(self.sock)
         for thread in (self.reader, self.heartbeat):
             if thread.ident is not None:
                 thread.join(timeout=1)

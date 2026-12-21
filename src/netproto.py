@@ -9,9 +9,12 @@ server 和 client 都只用這裡的 send_msg / recv_msg 收發，不要自己�
 from __future__ import annotations
 
 import json
+import select
 import socket
 import ssl
 import struct
+import threading
+import time
 
 MAX_MSG = 65536  # N 的上限（64 KB）
 HEADER = struct.Struct(">I")  # 4 bytes, big-endian, unsigned
@@ -96,8 +99,38 @@ class FrameDecoder:
 
 # ---------- 阻塞式收發 ----------
 
+# TLS 的 SSLSocket 不支援多個 thread 同時 recv／send（OpenSSL 狀態會互相踩到），
+# 所以 TLS 連線的所有讀寫都用同一把鎖序列化；等待資料時放掉鎖（短輪詢），
+# 另一個 thread 才能送 PING／轉發 RELAY。明文 socket 不需要，維持原本的路徑。
+_TLS_POLL = 0.05
+
+
+class _TLSIO:
+    __slots__ = ("lock", "closed")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.closed = False
+
+
+def _tls_io(sock) -> _TLSIO:
+    state = getattr(sock, "_netproto_io", None)
+    if state is None:
+        state = _TLSIO()
+        sock._netproto_io = state
+    return state
+
+
 def send_msg(sock: socket.socket, obj: dict) -> None:
-    sock.sendall(encode(obj))
+    data = encode(obj)
+    if isinstance(sock, ssl.SSLSocket):
+        state = _tls_io(sock)
+        with state.lock:
+            if state.closed:
+                raise ConnectionClosed()
+            sock.sendall(data)
+    else:
+        sock.sendall(data)
 
 
 def recv_msg(sock: socket.socket) -> dict:
@@ -107,10 +140,99 @@ def recv_msg(sock: socket.socket) -> dict:
     關在半則中間丟 ConnectionClosed(partial=True)，格式錯誤丟 ProtocolError。
     逾時照原樣丟 socket.timeout（TimeoutError）。
     """
+    if isinstance(sock, ssl.SSLSocket):
+        timeout = sock.gettimeout()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        header = _tls_recv_exact(sock, HEADER.size, at_boundary=True, deadline=deadline)
+        (n,) = HEADER.unpack(header)
+        _check_length(n)
+        return decode_payload(
+            _tls_recv_exact(sock, n, at_boundary=False, deadline=deadline))
     header = _recv_exact(sock, HEADER.size, at_boundary=True)
     (n,) = HEADER.unpack(header)
     _check_length(n)
     return decode_payload(_recv_exact(sock, n, at_boundary=False))
+
+
+def _tls_recv_exact(sock, n: int, at_boundary: bool, deadline) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = _tls_recv_some(sock, n - len(buf), deadline)
+        if not chunk:
+            raise ConnectionClosed(partial=not (at_boundary and not buf))
+        buf += chunk
+    return bytes(buf)
+
+
+def _tls_recv_some(sock, n: int, deadline):
+    """在鎖內做一次非阻塞 recv；等資料時放掉鎖，讓其他 thread 可以送訊息。"""
+    state = _tls_io(sock)
+    while True:
+        if state.closed:
+            return b""
+        wait = _TLS_POLL
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out")
+            wait = min(wait, remaining)
+        with state.lock:
+            if state.closed:
+                return b""
+            try:
+                has_data = sock.pending() > 0   # TLS 已解密但還沒被 recv 讀走的資料
+            except (OSError, ValueError):
+                return b""
+        if not has_data:
+            try:
+                readable, _, _ = select.select([sock], [], [], wait)
+            except (OSError, ValueError):
+                return b""
+            if not readable:
+                continue
+        with state.lock:
+            if state.closed:
+                return b""
+            old_timeout = sock.gettimeout()
+            try:
+                sock.settimeout(0.0)
+                try:
+                    chunk = sock.recv(n)
+                except (BlockingIOError, socket.timeout, ssl.SSLWantReadError,
+                        ssl.SSLWantWriteError):
+                    chunk = None
+            finally:
+                try:
+                    sock.settimeout(old_timeout)
+                except (OSError, ValueError):
+                    pass
+            if chunk is None:
+                continue
+            return chunk
+
+
+def close_socket(sock: socket.socket) -> None:
+    """關掉 socket；TLS 連線先跟讀寫鎖同步，避免和另一 thread 的讀寫相撞。"""
+    if isinstance(sock, ssl.SSLSocket):
+        state = _tls_io(sock)
+        with state.lock:
+            if state.closed:
+                return
+            state.closed = True
+            _shutdown_close(sock)
+    else:
+        _shutdown_close(sock)
+
+
+def _shutdown_close(sock) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
 
 
 def _recv_exact(sock: socket.socket, n: int, at_boundary: bool) -> bytes:
