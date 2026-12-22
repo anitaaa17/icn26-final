@@ -2,9 +2,7 @@
 
 Introduction to Computer Networks（2026 秋），socket programming 期末專題。
 
-<<<<<<< HEAD
-雙人連線海戰棋：透過 TLS 傳輸及逐格密碼學承諾，讓兩位玩家驗證每一槍的結果。
-=======
+
 ## 我們在做什麼
 
 **兩人連線對戰的海戰棋**。在 7×7 的海面上各自擺 5 艘船，輪流開砲，先把對方的船全部擊沉的人獲勝。
@@ -16,7 +14,6 @@ Introduction to Computer Networks（2026 秋），socket programming 期末專�
 - **防作弊**：開局時，雙方先替每一格送出「承諾值」（雜湊），之後每被打一格就公開那一格。這樣對手沒辦法謊報「沒打中」，也沒辦法偷偷移動船。
 
 詳細的玩法、規則和需求在 [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)，訊息格式在 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
->>>>>>> origin/main
 
 ## 怎麼跑
 
@@ -62,7 +59,6 @@ python src/server.py --host 127.0.0.1 --port 5555
 
 保持 Server 執行，再開啟另外兩個終端機啟動 Client。
 
-> 以下完整遊戲的執行步驟以 S02、S05、S06 整合完成後的專案結構為準。
 
 ### 4. 啟動兩位玩家
 
