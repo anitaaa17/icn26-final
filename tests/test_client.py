@@ -70,6 +70,26 @@ class TestClient(unittest.TestCase):
         session.exchange_ready(self.board)
         return session
 
+    def test_protocol_version_integer(self):
+        self.assertIs(type(client.PROTOCOL_VERSION), int)
+        self.assertEqual(client.PROTOCOL_VERSION, 1)
+
+    def test_known_water_shot_rejected(self):
+        cell = rules.to_index("E5")
+        water = rules.to_index("D5")
+        session = self.session(
+            relay("REPLY", 3, cell=cell, value=1,
+                  nonce=self.nonces[cell])
+        )
+        session.fire(cell)
+
+        with self.assertRaisesRegex(
+            rules.RuleError, "在擊沉的船旁邊，一定是水域"
+        ):
+            session.fire(water)
+
+        self.assertEqual(len(session.client.sent), 2)
+
     def test_ready_exchange(self):
         session = self.session()
         sent = session.client.sent[0]["body"]
@@ -149,13 +169,15 @@ class TestClient(unittest.TestCase):
         b = make_session(QueueTransport(q1, q0), 1)
         # A misses, B misses, then A hits all 15 ship cells.
         shots = ["F7"] + [rules.to_coord(i) for i, v in enumerate(self.board) if v]
+        shots[6:6] = ["A1", "F1"]
+        logs = {0: [], 1: []}
         results = queue.Queue()
 
         def run(session, moves):
             try:
                 session.exchange_ready(self.board)
                 moves = iter(moves)
-                winner = session.play(input_fn=lambda _: next(moves), output_fn=lambda _: None)
+                winner = session.play(input_fn=lambda _: next(moves), output_fn=logs[session.seat].append)
                 results.put(winner)
             except Exception as exc:
                 results.put(exc)
@@ -172,6 +194,8 @@ class TestClient(unittest.TestCase):
         self.assertEqual([results.get_nowait(), results.get_nowait()], [0, 0])
         self.assertEqual(a.game.revealed, b.game.revealed)
         self.assertEqual(a.next_seq, 38)
+        self.assertTrue(any("已經打過了" in msg for msg in logs[0]))
+        self.assertTrue(any("在擊沉的船旁邊，一定是水域" in msg for msg in logs[0]))
         self.assertEqual(a.next_seq, b.next_seq)
         for session in (a, b):
             self.assertTrue(session.final_verified)
