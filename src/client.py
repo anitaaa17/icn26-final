@@ -18,12 +18,54 @@ import ui_terminal as ui
 PROTOCOL_VERSION = "1"
 
 
+class QuitRequested(Exception):
+    """玩家在輸入提示打了 quit。"""
+
+
+class Forfeited(Exception):
+    """收到對手的 FORFEIT。"""
+
+    def __init__(self, reason, detail):
+        super().__init__(reason, detail)
+        self.reason = reason
+        self.detail = detail
+
+
+class OpponentLeft(ConnectionError):
+    """server 通知對手斷線。"""
+
+
+class MoveTimeout(Exception):
+    """等對手等太久。"""
+
+
+def make_input(client):
+    """包住 input()：處理 quit，以及打字期間對局已經結束的情況。"""
+
+    def game_input(prompt: str = "") -> str:
+        client.typing = True
+        try:
+            text = input(prompt)
+        finally:
+            client.typing = False
+        if client.ended is not None:
+            raise client.ended
+        if text.strip().lower() == "quit":
+            raise QuitRequested
+        return text
+
+    return game_input
+
+
 class LobbyClient:
     def __init__(self, sock, verbose: bool = False):
         self.sock = sock
         self.verbose = verbose
         self.inbox = queue.Queue()
         self.pending = deque()
+        self.typing = False  # 主程式是否正停在輸入提示
+        self.ended = None    # 對方認輸、宣告或斷線時記下原因
+        self.timeout = None  # 等下一則遊戲訊息最多幾秒；None 代表不限（等配對時）
         self.stop = threading.Event()
         self.send_lock = threading.Lock()
         self.reader = threading.Thread(target=self._receive, daemon=True)
@@ -44,11 +86,25 @@ class LobbyClient:
                 if msg["type"] == "PING":
                     self.send({"type": "PONG", "t": msg.get("t")})
                 elif msg["type"] != "PONG":
+                    self._note_end(msg)
                     self.inbox.put(msg)
         except (OSError, netproto.ProtocolError) as exc:
             if not self.stop.is_set():
                 self.inbox.put({"type": "__CLOSED__", "message": str(exc)})
                 self.stop.set()
+
+    def _note_end(self, msg: dict) -> None:
+        body = msg.get("body")
+        if msg["type"] == "OPPONENT_LEFT":
+            end = OpponentLeft(str(msg))
+        elif msg["type"] == "RELAY" and isinstance(body, dict) and body.get("type") == "FORFEIT":
+            end = Forfeited(body.get("reason"), body.get("detail"))
+        else:
+            return
+        if self.ended is None:
+            self.ended = end
+            if self.typing:
+                print("\n※ 對局已經結束，按 Enter 看結果", flush=True)
 
     def _heartbeat(self) -> None:
         while not self.stop.wait(config.PING_INTERVAL):
@@ -66,6 +122,7 @@ class LobbyClient:
 
     def _receive_inbox(self) -> dict:
         # Polling lets Ctrl+C work even when no other client has joined.
+        deadline = None if self.timeout is None else time.monotonic() + self.timeout
         while True:
             try:
                 msg = self.inbox.get(timeout=0.5)
@@ -73,7 +130,11 @@ class LobbyClient:
             except queue.Empty:
                 if self.stop.is_set():
                     raise ConnectionError("連線已結束")
-        if msg["type"] in ("ERROR", "__CLOSED__", "OPPONENT_LEFT"):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise MoveTimeout(f"超過 {self.timeout} 秒沒有回應")
+        if msg["type"] == "OPPONENT_LEFT":
+            raise OpponentLeft(str(msg))
+        if msg["type"] in ("ERROR", "__CLOSED__"):
             raise ConnectionError(str(msg))
         return msg
 
@@ -163,8 +224,11 @@ class MatchSession:
             "rules": config.RULES_VERSION, "commits": commits}})
         self.state = "WAIT_READY"
         print("已送出承諾，等待對手 READY…", flush=True)
+        self.client.timeout = config.PLACEMENT_TIMEOUT
         msg = self.client.receive()
         body = msg.get("body")
+        if msg["type"] == "RELAY" and isinstance(body, dict) and body.get("type") == "FORFEIT":
+            raise Forfeited(body.get("reason"), body.get("detail"))
         if msg["type"] != "RELAY" or not isinstance(body, dict) or body.get("type") != "READY":
             raise netproto.ProtocolError("預期對手 READY")
         seq = body.get("seq")
@@ -185,11 +249,21 @@ class MatchSession:
             "type": kind, "seq": self.next_seq, **fields}})
         self.next_seq += 1
 
+    def forfeit(self, reason: str, detail: str) -> None:
+        # 還在擺船時沒有共用序號，沿用自己的 seat（和 READY 一樣）
+        seq = self.seat if self.next_seq is None else self.next_seq
+        self.client.send({"type": "RELAY", "body": {
+            "type": "FORFEIT", "seq": seq, "reason": reason, "detail": detail}})
+        self.state = "GAME_OVER"
+
     def receive_game(self, expected: str) -> dict:
+        self.client.timeout = config.MOVE_TIMEOUT
         msg = self.client.receive()
         body = msg.get("body")
         if msg.get("type") != "RELAY" or not isinstance(body, dict):
             raise netproto.ProtocolError(f"預期 RELAY/{expected}")
+        if body.get("type") == "FORFEIT":
+            raise Forfeited(body.get("reason"), body.get("detail"))
         if body.get("type") != expected:
             raise netproto.ProtocolError(f"預期 {expected}，收到 {body.get('type')!r}")
         seq = body.get("seq")
@@ -268,6 +342,7 @@ class MatchSession:
                     self.game.turn = None
                     self.state = "GAME_OVER"
                     shot = sum(len(cells) for cells in (self.game.revealed[0], self.game.revealed[1])) + 1
+                    self.forfeit("cheat", f"第 {shot} 槍 {rules.to_coord(cell)}：回覆與承諾不符")
                     output_fn(f"第 {shot} 槍 {rules.to_coord(cell)}：回覆與承諾不符，判對手作弊")
                     output_fn(f"【遊戲結束】你獲勝：對手 REPLY 驗證失敗（{exc}）")
                     return self.seat
@@ -291,6 +366,8 @@ class MatchSession:
             self.opponent_board.final_check(body.get("values"), body.get("nonces"))
             rules.validate_fleet(body["values"])
         except (commitment.CommitError, rules.PlacementError) as exc:
+            # 先送 FORFEIT，對方才看得到原因
+            self.forfeit("cheat", f"終局驗證失敗：{exc}")
             # Both clients already reached the end; let the peer verify ours too.
             if self.seat == 1:
                 self.send_game("REVEAL_ALL", values=self.board, nonces=self.nonces)
@@ -329,8 +406,28 @@ def main(argv=None) -> int:
               f"對手={match['opponent']}", flush=True)
         ui.init_output()
         session = MatchSession(client, match, cheat=args.cheat)
-        session.exchange_ready(choose_board())
-        session.play()
+        try:
+            session.exchange_ready(choose_board(input_fn=make_input(client)))
+            session.play(input_fn=make_input(client))
+        except QuitRequested:
+            session.forfeit("quit", "玩家輸入 quit")
+            print("【遊戲結束】你輸入 quit 認輸，對手獲勝。")
+        except MoveTimeout as exc:
+            session.forfeit("timeout", str(exc))
+            print(f"【遊戲結束】你獲勝：對手逾時（{exc}）。")
+        except (netproto.ProtocolError, commitment.CommitError,
+                rules.PlacementError, rules.RuleError) as exc:
+            session.forfeit("cheat", str(exc))
+            print(f"【遊戲結束】你獲勝：對手違反協定（{exc}）")
+        except OpponentLeft:
+            print("【遊戲結束】你獲勝：對手已斷線。")
+        except Forfeited as exc:
+            if exc.reason == "quit":
+                print("【遊戲結束】你獲勝：對手輸入 quit 認輸。")
+            else:
+                # timeout／cheat 是送出方宣告我方違規
+                why = {"cheat": "判你作弊", "timeout": "判你逾時"}.get(exc.reason, exc.reason)
+                print(f"【遊戲結束】對手獲勝：{why}（{exc.detail}）")
     except KeyboardInterrupt:
         return 0
     except (OSError, netproto.ProtocolError, commitment.CommitError, rules.PlacementError, rules.RuleError, EOFError) as exc:
