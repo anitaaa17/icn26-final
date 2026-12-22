@@ -279,9 +279,11 @@ class MatchSession:
                       "MY_TURN" if self.game.turn == self.seat else "THEIR_TURN")
 
     def fire(self, cell: int, *, output_fn=print) -> None:
-        if (self.state != "MY_TURN" or type(cell) is not int
-                or not self.game.can_fire(self.seat, cell) or cell in self.opp_sea):
-            raise rules.RuleError("不合法的開火")
+        problem = self.game.fire_problem(self.seat, cell)
+        if problem is not None:
+            raise rules.RuleError(problem)
+        if self.state != "MY_TURN":
+            raise rules.RuleError("不在開火階段")
         self.send_game("FIRE", cell=cell)
         self.state = "WAIT_REPLY"
         body = self.receive_game("REPLY")
@@ -306,8 +308,14 @@ class MatchSession:
         while not self.game.over:
             output_fn(self.render())
             if self.state == "MY_TURN":
-                cell = ui.ask_fire(set(self.opp_sea), config.BOARD_SIZE,
-                                   frame_fn=self.render, input_fn=input_fn, output_fn=output_fn)
+                cell = ui.ask_fire(
+                    set(self.game.revealed[1 - self.seat]),
+                    config.BOARD_SIZE,
+                    frame_fn=self.render,
+                    input_fn=input_fn,
+                    output_fn=output_fn,
+                    problem_fn=lambda c: self.game.fire_problem(self.seat, c),
+                )
                 try:
                     self.fire(cell, output_fn=output_fn)
                 except (commitment.CommitError, rules.CheatError) as exc:

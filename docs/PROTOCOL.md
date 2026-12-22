@@ -1,6 +1,6 @@
 # 應用層協定規格
 
-> 初稿 v3（2026/12/17）：7×7 盤面、5 艘船、不可相鄰；船編號等於長度。需求來源見 [`REQUIREMENTS.md`](REQUIREMENTS.md)。
+> 初稿 v3（2026/12/17）：7×7 盤面、5 艘船、不可相鄰；船編號等於長度。12/19 補充：`HELLO.version` 是整數。需求來源見 [`REQUIREMENTS.md`](REQUIREMENTS.md)。
 > 之後任何改到訊息格式的 PR，都要同時更新這份文件。
 
 ## 1. 傳輸層
@@ -25,7 +25,7 @@
 
 | 方向 | `type` | 欄位 | 說明 |
 | --- | --- | --- | --- |
-| C→S | `HELLO` | `name`（1–16 字）, `version`（目前為 `1`） | 連線後第一則訊息 |
+| C→S | `HELLO` | `name`（1–16 字）, `version`（整數，目前為 `1`） | 連線後第一則訊息；`version` 是 JSON 整數，不是字串 `"1"`，型別或數值不對都回 `ERROR`（版本不符） |
 | S→C | `WELCOME` | `player_id` | |
 | S→C | `MATCHED` | `match_id`, `seat`（0 或 1）, `opponent`, `rematch`（布林） | 配對成功或再來一局成立；`seat 0` 先攻 |
 | C→S | `RELAY` | `body`（遊戲訊息物件） | 請 server 轉給同一局的對手 |
