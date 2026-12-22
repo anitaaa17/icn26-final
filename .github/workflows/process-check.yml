@@ -27,8 +27,28 @@ jobs:
   review-check:
     name: review-check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write   # 用來重跑開 PR 時那次失敗的 review-check
     steps:
       - uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/process_check.py --reviews-only
+      # 開 PR 時那次 review-check 還沒有人 approve，一定是失敗。GitHub 會把新舊結果
+      # 都算進去，舊的失敗不會被這次的通過蓋掉，所以 approve 後把舊的那次重跑。
+      # 上一步沒過（例如 review 被撤銷）就不會走到這裡。
+      - name: 重跑開 PR 時失敗的 review-check
+        if: github.event_name == 'pull_request_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh run list --workflow process-check.yml --event pull_request --commit "$HEAD_SHA" \
+            --json databaseId,conclusion --jq '.[] | select(.conclusion == "failure") | .databaseId' |
+          while read -r id; do
+            echo "重跑 run $id"
+            gh run rerun "$id" --failed
+          done
