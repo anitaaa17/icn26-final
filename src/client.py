@@ -269,7 +269,7 @@ class MatchSession:
                     self.state = "GAME_OVER"
                     shot = sum(len(cells) for cells in (self.game.revealed[0], self.game.revealed[1])) + 1
                     output_fn(f"第 {shot} 槍 {rules.to_coord(cell)}：回覆與承諾不符，判對手作弊")
-                    output_fn(f"【遊戲結束】你獲勝（{exc}）")
+                    output_fn(f"【遊戲結束】你獲勝：對手 REPLY 驗證失敗（{exc}）")
                     return self.seat
             elif self.state == "THEIR_TURN":
                 output_fn("等待對手開火…")
