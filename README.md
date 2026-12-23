@@ -216,3 +216,15 @@ review 不用寫程式，也是很實在的貢獻。每個 PR 都要有作者以
 | `scripts/board.py` | 團隊看板：誰在做哪張 story、認領多久（`python scripts/board.py`） |
 | `docs/PROCESS.md` | 團隊流程 |
 | `docs/PROTOCOL.md` | 應用層協定規格 |
+
+## 作弊示範（S08）
+
+1. 第一次先產生憑證：`python scripts/gen_cert.py`
+2. 開三個終端機，依序執行：
+   - `python src/server.py`
+   - `python src/client.py --name A`
+   - `python src/client.py --name B --cheat`
+3. 雙方擺船（按 `R` 隨機），輪到 A 時打中 B 任一艘船。
+4. A 顯示「第 N 槍 …：回覆與承諾不符，判對手作弊」，對局結束。
+
+![A 抓到 B 作弊](docs/images/s08-cheat.jpg)

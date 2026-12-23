@@ -126,8 +126,9 @@ def choose_board(*, input_fn=input, output_fn=print) -> list[int]:
 class MatchSession:
     """Client-owned game state; the server only relays game messages."""
 
-    def __init__(self, client: LobbyClient, match: dict):
+    def __init__(self, client: LobbyClient, match: dict, cheat: bool = False):
         self.client = client
+        self.cheat = cheat  # S-6：demo 用，謊報被打中的格子
         self.match_id = match.get("match_id")
         self.seat = match.get("seat")
         self.opponent = match.get("opponent")
@@ -246,7 +247,9 @@ class MatchSession:
         if type(cell) is not int or not self.game.can_fire(shooter, cell):
             raise netproto.ProtocolError(f"對手開火座標或回合不合法：{cell!r}")
         value = self.board[cell]
-        self.send_game("REPLY", cell=cell, value=value, nonce=self.nonces[cell])
+        # 作弊時只改回覆的 value，nonce 不變，對方算出的雜湊就會對不上
+        reply_value = 0 if self.cheat else value
+        self.send_game("REPLY", cell=cell, value=reply_value, nonce=self.nonces[cell])
         self.record_shot(shooter, cell, value)
 
     def play(self, *, input_fn=input, output_fn=print) -> int:
@@ -267,6 +270,8 @@ class MatchSession:
                     self.game.winner = self.seat
                     self.game.turn = None
                     self.state = "GAME_OVER"
+                    shot = sum(len(cells) for cells in (self.game.revealed[0], self.game.revealed[1])) + 1
+                    output_fn(f"第 {shot} 槍 {rules.to_coord(cell)}：回覆與承諾不符，判對手作弊")
                     output_fn(f"【遊戲結束】你獲勝：對手 REPLY 驗證失敗（{exc}）")
                     return self.seat
             elif self.state == "THEIR_TURN":
@@ -312,6 +317,7 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5555)
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--cheat", action="store_true", help="demo 用：謊報被打中的格子")
     netproto.add_tls_args(parser)
     args = parser.parse_args(argv)
     if not 1 <= len(args.name) <= 16:
@@ -325,7 +331,7 @@ def main(argv=None) -> int:
         print(f"配對成功：match_id={match['match_id']}，seat={match['seat']}，"
               f"對手={match['opponent']}", flush=True)
         ui.init_output()
-        session = MatchSession(client, match)
+        session = MatchSession(client, match, cheat=args.cheat)
         session.exchange_ready(choose_board())
         session.play()
     except KeyboardInterrupt:
