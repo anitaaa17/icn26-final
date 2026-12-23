@@ -4,6 +4,9 @@ from __future__ import annotations
 import argparse
 from collections import deque
 import queue
+import random
+import csv
+import pathlib
 import sys
 import threading
 import time
@@ -14,6 +17,7 @@ import netproto
 import rules
 import ui_terminal as ui
 
+# 與最新 main 的 S02 及 PROTOCOL 2.1 一致：整數版本。
 PROTOCOL_VERSION = 1
 
 
@@ -25,6 +29,11 @@ class LobbyClient:
         self.pending = deque()
         self.stop = threading.Event()
         self.send_lock = threading.Lock()
+        self.metrics_lock = threading.Condition()
+        self.metrics = []
+        self._pending_ping = {}
+        self._pending_fire = {}
+        self._last_ping_token = 0
         self.reader = threading.Thread(target=self._receive, daemon=True)
         self.heartbeat = threading.Thread(target=self._heartbeat, daemon=True)
 
@@ -32,12 +41,58 @@ class LobbyClient:
         with self.send_lock:
             if self.verbose:
                 print(f"[SEND] {msg}", flush=True)
+            # 在實際送出前計時，接收執行緒讀完對應訊息時停止。
+            body = msg.get("body", {})
+            with self.metrics_lock:
+                now = time.perf_counter_ns()
+                if msg["type"] == "PING":
+                    self._pending_ping[msg["t"]] = now
+                elif msg["type"] == "RELAY" and body.get("type") == "FIRE":
+                    self._pending_fire[(body["seq"] + 1, body["cell"])] = now
             netproto.send_msg(self.sock, msg)
+
+    def ping(self) -> int:
+        with self.metrics_lock:
+            token = max(time.time_ns() // 1_000_000, self._last_ping_token + 1)
+            self._last_ping_token = token
+        self.send({"type": "PING", "t": token})
+        return token
+
+    def wait_ping(self, token: int) -> None:
+        with self.metrics_lock:
+            ok = self.metrics_lock.wait_for(
+                lambda: token not in self._pending_ping, timeout=config.MOVE_TIMEOUT)
+            if not ok:
+                raise TimeoutError("等待 PONG 逾時")
+
+    def _record_received(self, msg, received_ns):
+        body = msg.get("body")
+        with self.metrics_lock:
+            if msg["type"] == "PONG":
+                key = msg.get("t")
+                if type(key) is not int:
+                    return
+                start = self._pending_ping.pop(key, None)
+                if start is not None:
+                    self.metrics.append(("PING_RTT", key, "", (received_ns-start)/1e6))
+                    self.metrics_lock.notify_all()
+            elif msg["type"] == "RELAY" and isinstance(body, dict) and body.get("type") == "REPLY":
+                key = (body.get("seq"), body.get("cell"))
+                if any(type(value) is not int for value in key):
+                    return
+                start = self._pending_fire.pop(key, None)
+                if start is not None:
+                    self.metrics.append(("FIRE_REPLY", key[0], key[1], (received_ns-start)/1e6))
+
+    def metric_rows(self):
+        with self.metrics_lock:
+            return list(self.metrics)
 
     def _receive(self) -> None:
         try:
             while not self.stop.is_set():
                 msg = netproto.recv_msg(self.sock)
+                self._record_received(msg, time.perf_counter_ns())
                 if self.verbose:
                     print(f"[RECV] {msg}", flush=True)
                 if msg["type"] == "PING":
@@ -52,7 +107,7 @@ class LobbyClient:
     def _heartbeat(self) -> None:
         while not self.stop.wait(config.PING_INTERVAL):
             try:
-                self.send({"type": "PING", "t": time.time_ns() // 1_000_000})
+                self.ping()
             except OSError as exc:
                 self.inbox.put({"type": "__CLOSED__", "message": str(exc)})
                 self.stop.set()
@@ -306,12 +361,42 @@ class MatchSession:
         return self.game.winner
 
 
+
+def play_bot(session: MatchSession, rng: random.Random) -> int:
+    """重用 S06 開火、防守與終局驗證；只替換擺船和輸入。"""
+    session.exchange_ready(rules.random_board(rng))
+    quiet = lambda *_: None
+    while not session.game.over:
+        if session.state == "MY_TURN":
+            choices = [cell for cell in range(config.BOARD_SIZE ** 2)
+                       if session.game.fire_problem(session.seat, cell) is None
+                       and cell not in session.opp_sea]
+            if not choices:
+                raise rules.RuleError("沒有合法開火座標")
+            session.fire(rng.choice(choices), output_fn=quiet)
+        elif session.state == "THEIR_TURN":
+            session.defend()
+        else:
+            raise netproto.ProtocolError(f"Bot 狀態錯誤：{session.state}")
+    return session.final_reveal(output_fn=quiet)
+
+
+def save_metrics(path, rows):
+    with pathlib.Path(path).open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(("metric", "seq_or_ping_token", "cell", "ms"))
+        writer.writerows(rows)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="海戰棋 Client (S06)")
     parser.add_argument("--name", required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5555)
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--bot", action="store_true", help="自動完成一局")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--metrics", help="輸出延遲 CSV")
     netproto.add_tls_args(parser)
     args = parser.parse_args(argv)
     if not 1 <= len(args.name) <= 16:
@@ -324,10 +409,17 @@ def main(argv=None) -> int:
         match = client.join_lobby(args.name)
         print(f"配對成功：match_id={match['match_id']}，seat={match['seat']}，"
               f"對手={match['opponent']}", flush=True)
-        ui.init_output()
+        client.wait_ping(client.ping())
         session = MatchSession(client, match)
-        session.exchange_ready(choose_board())
-        session.play()
+        if args.bot:
+            winner = play_bot(session, random.Random(args.seed))
+            print(f"BOT winner={winner} final_verified={session.final_verified}")
+            if not session.final_verified:
+                return 1
+        else:
+            ui.init_output()
+            session.exchange_ready(choose_board())
+            session.play()
     except KeyboardInterrupt:
         return 0
     except (OSError, netproto.ProtocolError, commitment.CommitError, rules.PlacementError, rules.RuleError, EOFError) as exc:
@@ -336,6 +428,9 @@ def main(argv=None) -> int:
     finally:
         if client is not None:
             client.close()
+            if args.metrics:
+                save_metrics(args.metrics, client.metric_rows())
+    return 0
 
 
 if __name__ == "__main__":
