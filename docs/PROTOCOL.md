@@ -40,6 +40,8 @@
 
 ### 2.2 再來一局
 
+> **選做，本版不做。**`REMATCH`、`REMATCH_DECLINE`、`REMATCH_CANCELLED` 三種訊息，以及第 4 節狀態機裡相關的部分，只有設計、沒有實作；`MATCHED.rematch` 固定是 `false`。
+
 - Client 只在自己的狀態是 `GAME_OVER` 時才送 `REMATCH`。Server 不解讀遊戲內容，不判斷一局是否真的結束。
 - Server 收到同一局**第一個** `REMATCH` 時開始倒數 30 秒：
   - 30 秒內兩邊都送了 `REMATCH`：server 送新的 `MATCHED{rematch: true}` 給雙方。
