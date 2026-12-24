@@ -294,6 +294,46 @@ def test_render_battle_wraps_overlong_status_item():
     assert max(ui._display_width(ln) for ln in top) <= 80
 
 
+def test_render_battle_splits_status_and_aligns_cjk():
+    """戰況拆成一行一項；左右兩欄用顯示寬度對齊（中文不會把右欄擠歪）。"""
+    board = example_board()
+    status = "輪到你│上一槍：C5 擊沉 2 號艦│你：擊沉 1/5 艘，剩 14 格│對手：擊沉 1/5 艘，剩 13 格"
+    text = ui.render_battle(status, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    # 每一項都在自己的一行開頭
+    for part in ("【戰況】", "輪到你", "上一槍：C5 擊沉 2 號艦",
+                 "你：擊沉 1/5 艘，剩 14 格", "對手：擊沉 1/5 艘，剩 13 格"):
+        assert any(ln.startswith(part) for ln in top), part
+    # 每行（左欄補空白＋右欄盤面）的顯示寬度一致 → 右欄對齊
+    widths = {ui._display_width(ln.rstrip()) for ln in top}
+    assert len(widths) == 1, widths
+
+
+def test_render_battle_splits_fullwidth_bar_and_keeps_board_column():
+    """S06 client 傳的是全形「｜」；每行右欄盤面要從同一欄開始。"""
+    board = example_board()
+    status = "輪到你｜上一槍：C5 擊沉 2 號艦｜你：1/5｜對手：0/5"
+    text = ui.render_battle(status, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    for part in ("輪到你", "上一槍：C5 擊沉 2 號艦", "你：1/5", "對手：0/5"):
+        assert any(ln.startswith(part) for ln in top), part
+    # 每一行右欄都是同一份自己盤面（同一欄開始、同樣寬度）→ 右欄沒有被中文擠歪
+    own_lines = ui._grid(ui.own_glyphs(board, {}))
+    assert len(top) == len(own_lines)
+    for ln, right in zip(top, own_lines):
+        assert ln.endswith(right), (ln, right)
+    assert len({ui._display_width(ln) for ln in top}) == 1
+
+
+def test_render_battle_wraps_overlong_status_item():
+    """超過 60 格的戰況項目會折行，整行寬度不超過 80 欄。"""
+    board = example_board()
+    text = ui.render_battle("長" * 80, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    assert sum(1 for ln in top if "長" in ln) == 3   # 60 格一行 → 160 格折成 3 行
+    assert max(ui._display_width(ln) for ln in top) <= 80
+
+
 def test_render_game_over():
     assert "遊戲結束" in ui.render_game_over("你贏了！")
 

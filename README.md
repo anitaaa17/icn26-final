@@ -129,6 +129,23 @@ python src/echo_demo.py server
 python src/echo_demo.py client 你好
 ```
 
+### 9. 進階視窗介面（S11，選做）
+
+需要 tkinter（Python 內建；Windows／macOS 的 Python 預設就有）。有安裝 Pillow 會用 AI 生圖的圖塊，沒裝也能跑（自動退回色塊）。
+
+```bash
+python scripts/demo_gui.py                          # 本機假想對手，不需 server
+python scripts/gui_net.py --name Alice              # 真連線視窗版，走 TLS（需先開 server）
+python scripts/gui_net.py --name Bob                # 第二位玩家，再開一個終端機
+```
+
+`gui_net.py` 的擺船與開火都是點擊格子；擺完船自動送出 `READY`。第二位玩家也可以用終端機版 `python src/client.py --name Bob` 對打。server 用 `--no-tls` 時，`gui_net.py` 也要加 `--no-tls`：
+
+```bash
+python src/server.py --no-tls --port 5555
+python scripts/gui_net.py --name Alice --no-tls
+```
+
 ## 開始參與
 
 以下是參與這個專案的一種方式，可以照自己習慣調整。流程規則的完整版在 [`docs/PROCESS.md`](docs/PROCESS.md)。

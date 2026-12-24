@@ -3,8 +3,13 @@
 Run with pytest after S05 (ui_terminal.py) is available.
 No listening port or certificate is required.
 """
+import pathlib
 import queue
+import socket
+import subprocess
+import sys
 import threading
+import time
 import unittest
 from collections import deque
 
@@ -139,9 +144,121 @@ class TestClient(unittest.TestCase):
     def test_duplicate_shot_rejected(self):
         session = self.session(relay("REPLY", 3, cell=0, value=5, nonce=self.nonces[0]))
         session.fire(0)
-        with self.assertRaises(rules.RuleError):
+        with self.assertRaises(rules.RuleError) as ctx:
             session.fire(0)
+        self.assertIn("已經打過了", str(ctx.exception))
         self.assertEqual(len(session.client.sent), 2)
+
+    def test_known_water_shot_rejected_with_reason(self):
+        # 打中 E5 的 1 號船 → 周圍一圈變成已知水域(D4=24 在圈內);打 D4 被擋且不送 FIRE。
+        session = self.session(relay("REPLY", 3, cell=32, value=1, nonce=self.nonces[32]))
+        session.fire(32)
+        self.assertIn(24, session.game.known_water(1))
+        sent_before = len(session.client.sent)
+        with self.assertRaises(rules.RuleError) as ctx:
+            session.fire(24)
+        self.assertIn("一定是水域", str(ctx.exception))
+        self.assertEqual(len(session.client.sent), sent_before)
+
+    def test_play_ask_fire_uses_fire_problem(self):
+        session = self.session(relay("REPLY", 3, cell=32, value=1, nonce=self.nonces[32]))
+        session.fire(32)
+        logs = []
+        inputs = iter(["D4", "A1"])
+        # D4 是已知水域 → ask_fire 印提示重問;A1 合法送出 FIRE 後腳本沒有 REPLY → 結束迴圈
+        with self.assertRaises((IndexError, netproto.ProtocolError, rules.RuleError)):
+            session.play(input_fn=lambda _p: next(inputs), output_fn=logs.append)
+        self.assertTrue(any("一定是水域" in line for line in logs), logs)
+        self.assertEqual(session.client.sent[-1]["body"]["cell"], 0)
+
+    def test_protocol_version_is_integer_one(self):
+        # docs/PROTOCOL.md:HELLO.version 是 JSON 整數 1(不是字串 "1")
+        self.assertIs(type(client.PROTOCOL_VERSION), int)
+        self.assertEqual(client.PROTOCOL_VERSION, 1)
+
+    def test_join_lobby_sends_integer_version(self):
+        # 真的走 LobbyClient.join_lobby（不是手動 send），確認 HELLO.version 是整數 1。
+        a, b = socket.socketpair()
+        b.settimeout(5)
+        lobby = client.LobbyClient(a)
+        try:
+            netproto.send_msg(b, {"type": "WELCOME", "player_id": "P1"})
+            netproto.send_msg(b, {"type": "MATCHED", "match_id": "m1",
+                                  "seat": 0, "opponent": "Bob", "rematch": False})
+            match = lobby.join_lobby("Alice")
+            hello = netproto.recv_msg(b)
+        finally:
+            lobby.close()
+            b.close()
+        self.assertEqual(match["type"], "MATCHED")
+        self.assertEqual(match["opponent"], "Bob")
+        self.assertEqual(hello["type"], "HELLO")
+        self.assertEqual(hello["name"], "Alice")
+        self.assertIs(type(hello["version"]), int)
+        self.assertEqual(hello["version"], 1)
+
+    def test_defend_accepts_known_water_and_replies(self):
+        # 對手先打中 E5 的 1 號船（擊沉，周圍一圈 D4 等變成已知水域），
+        # 再打已知水域 D4：defend() 走 can_fire，協定層接受並回 REPLY(0)。
+        ready = relay("READY", 0, rules=config.RULES_VERSION, commits=self.commits)
+        session = make_session(ScriptedTransport([
+            ready, relay("FIRE", 2, cell=32), relay("FIRE", 4, cell=24),
+        ]), seat=1)
+        session.exchange_ready(self.board)
+        self.assertEqual(session.state, "THEIR_TURN")
+        session.defend()
+        self.assertIn(24, session.game.known_water(1))
+        session.defend()
+        replies = [msg["body"] for msg in session.client.sent
+                   if msg["body"]["type"] == "REPLY"]
+        self.assertEqual(len(replies), 2)
+        self.assertEqual((replies[0]["cell"], replies[0]["value"]), (32, 1))
+        self.assertEqual((replies[1]["cell"], replies[1]["value"]), (24, 0))
+        self.assertEqual(session.game.revealed[1][24], 0)
+        self.assertEqual(session.state, "MY_TURN")
+
+    def test_fire_while_waiting_reply_rejected(self):
+        # 已送出 FIRE、正在等 REPLY（WAIT_REPLY）時再點開火 → RuleError、不送第二槍。
+        ready = relay("READY", 1, rules=config.RULES_VERSION, commits=self.commits)
+
+        class BlockingTransport(ScriptedTransport):
+            def __init__(self, messages=()):
+                super().__init__(messages)
+                self.release = threading.Event()
+
+            def receive(self):
+                if not self.inbox:
+                    self.release.wait(5)
+                    raise IndexError("scripted transport: no message")
+                return self.inbox.popleft()
+
+        transport = BlockingTransport([ready])
+        session = make_session(transport)
+        session.exchange_ready(self.board)
+        errors = []
+
+        def first_shot():
+            try:
+                session.fire(0)
+            except Exception as exc:   # noqa: BLE001 — 測試收尾
+                errors.append(exc)
+
+        worker = threading.Thread(target=first_shot, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 5
+            while session.state != "WAIT_REPLY" and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(session.state, "WAIT_REPLY")
+            sent_before = len(session.client.sent)
+            with self.assertRaises(rules.RuleError) as ctx:
+                session.fire(1)
+            self.assertIn("不在開火階段", str(ctx.exception))
+            self.assertEqual(len(session.client.sent), sent_before)
+        finally:
+            transport.release.set()
+            worker.join(5)
+        self.assertEqual(len(session.client.sent), 2)   # READY + 一槍 FIRE
 
     def test_invalid_final_reveal_changes_winner(self):
         # A hash-valid but illegal fleet, or a hash-invalid reveal.
@@ -162,6 +279,41 @@ class TestClient(unittest.TestCase):
                 session.game.turn = None
                 self.assertEqual(session.final_reveal(), 0)
                 self.assertFalse(session.final_verified)
+
+    def test_gui_net_cli_help_runs(self):
+        """README 的 `python scripts/gui_net.py` 入口：--help 要印出用法（__main__ guard 有接上）。"""
+        try:
+            import tkinter  # noqa: F401
+        except Exception:
+            self.skipTest("這個環境沒有 tkinter")
+        script = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "gui_net.py"
+        proc = subprocess.run([sys.executable, str(script), "--help"],
+                              capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--name", proc.stdout)
+
+    def test_gui_r_key_is_bound_and_only_randomizes_in_placement(self):
+        """視窗版在擺船階段按 R 要觸發隨機整隊；對戰階段忽略。"""
+        import ui_gui
+        calls = []
+        win = None
+        try:
+            win = ui_gui.BattleWindow(on_random=lambda: calls.append(1))
+            win.root.withdraw()
+            self.assertTrue(win.root.bind("<KeyPress-r>"))
+            win._key_random()
+            self.assertEqual(calls, [1])
+            win.set_battle([0] * 49, {}, {}, "對戰中", my_turn=True)
+            win._key_random()
+            self.assertEqual(calls, [1])   # 對戰階段不觸發
+        except Exception as exc:   # noqa: BLE001
+            if isinstance(exc, Exception) and type(exc).__name__ == "TclError":
+                self.skipTest("這個環境沒有可用 tkinter 顯示器")
+            raise
+        finally:
+            if win is not None:
+                win.root.destroy()
 
     def test_complete_two_client_game(self):
         q0, q1 = queue.Queue(), queue.Queue()
