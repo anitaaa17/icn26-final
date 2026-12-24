@@ -44,6 +44,8 @@ def main():
                         break
                     f.write(data)
                     destination.sendall(data)
+        except (ConnectionResetError, ConnectionAbortedError):
+            pass  # 對局結束後的正常斷線，Windows 會丟這兩種錯誤
         except OSError as e:
             errors.append(str(e))
         finally:
