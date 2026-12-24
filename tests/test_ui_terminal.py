@@ -251,7 +251,47 @@ def test_render_battle_layout_and_marks():
     text = ui.render_battle("輪到你│上一槍 C4 命中", board, own, sea)
     assert "【戰況】" in text
     assert "【對方海域】" in text
-    assert "○" in text and "✕" in text and "█" in text and "~" in text
+    assert "○" in text and "✕" in text and "▄" in text and "~" in text
+
+
+def test_render_battle_splits_status_and_aligns_cjk():
+    """戰況拆成一行一項；左右兩欄用顯示寬度對齊（中文不會把右欄擠歪）。"""
+    board = example_board()
+    status = "輪到你│上一槍：C5 擊沉 2 號艦│你：擊沉 1/5 艘，剩 14 格│對手：擊沉 1/5 艘，剩 13 格"
+    text = ui.render_battle(status, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    # 每一項都在自己的一行開頭
+    for part in ("【戰況】", "輪到你", "上一槍：C5 擊沉 2 號艦",
+                 "你：擊沉 1/5 艘，剩 14 格", "對手：擊沉 1/5 艘，剩 13 格"):
+        assert any(ln.startswith(part) for ln in top), part
+    # 每行（左欄補空白＋右欄盤面）的顯示寬度一致 → 右欄對齊
+    widths = {ui._display_width(ln.rstrip()) for ln in top}
+    assert len(widths) == 1, widths
+
+
+def test_render_battle_splits_fullwidth_bar_and_keeps_board_column():
+    """S06 client 傳的是全形「｜」；每行右欄盤面要從同一欄開始。"""
+    board = example_board()
+    status = "輪到你｜上一槍：C5 擊沉 2 號艦｜你：1/5｜對手：0/5"
+    text = ui.render_battle(status, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    for part in ("輪到你", "上一槍：C5 擊沉 2 號艦", "你：1/5", "對手：0/5"):
+        assert any(ln.startswith(part) for ln in top), part
+    # 每一行右欄都是同一份自己盤面（同一欄開始、同樣寬度）→ 右欄沒有被中文擠歪
+    own_lines = ui._grid(ui.own_glyphs(board, {}))
+    assert len(top) == len(own_lines)
+    for ln, right in zip(top, own_lines):
+        assert ln.endswith(right), (ln, right)
+    assert len({ui._display_width(ln) for ln in top}) == 1
+
+
+def test_render_battle_wraps_overlong_status_item():
+    """超過 60 格的戰況項目會折行，整行寬度不超過 80 欄。"""
+    board = example_board()
+    text = ui.render_battle("長" * 80, board, {}, {})
+    top = [ln for ln in text.split("【對方海域】")[0].splitlines() if ln.strip()]
+    assert sum(1 for ln in top if "長" in ln) == 3   # 60 格一行 → 160 格折成 3 行
+    assert max(ui._display_width(ln) for ln in top) <= 80
 
 
 def test_render_battle_splits_status_and_aligns_cjk():
@@ -315,3 +355,24 @@ def test_refresh_prefixes_when_screen_mode(monkeypatch):
 def test_refresh_passes_through_by_default():
     # 非全螢幕模式：前面補一個換行跟上一個輸入隔開
     assert ui._refresh("plain text") == "\nplain text"
+
+
+def test_horizontal_sunk_ship_is_drawn_as_one_bar():
+    # 橫放的 5 號艦 A1–E1 擊沉：格子之間不留空格，後面的欄位位置不變
+    sea = {i: "sunk" for i in range(5)}
+    sea[5], sea[6] = "water", "hit"
+    row = ui.render_battle("", [0] * 49, {}, sea).split("【對方海域】")[1].splitlines()[2]
+    assert row == "1  ▄▄▄▄▄▄▄▄▄ ~ ✕"
+
+
+def test_unsunk_hits_and_vertical_ship_keep_spaces():
+    # 還沒擊沉的 ✕ 不能連起來；直放的船不會影響左右的格子
+    sea = {0: "hit", 1: "hit", 6: "sunk", 13: "sunk"}
+    lines = ui.render_battle("", [0] * 49, {}, sea).split("【對方海域】")[1].splitlines()
+    assert lines[2] == "1  ✕ ✕ · · · · █"
+    assert lines[3] == "2  · · · · · · █"
+
+
+def test_single_cell_sunk_ship_uses_flat_block():
+    row = ui.render_battle("", [0] * 49, {}, {30: "sunk"}).split("【對方海域】")[1].splitlines()[6]
+    assert row == "5  · · ▄ · · · ·"

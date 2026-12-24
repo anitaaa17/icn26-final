@@ -16,12 +16,13 @@ import unicodedata
 import rules
 from config import BOARD_SIZE, SHIP_NAMES
 
-# 盤面符號（U-1b：○ 未命中、✕ 命中、█ 已擊沉、~ 水域）
+# 盤面符號（U-1b：○ 未命中、✕ 命中、█／▄ 已擊沉、~ 水域）
 GLYPH_WATER = "~"
 GLYPH_SHIP = "□"
 GLYPH_MISS = "○"
 GLYPH_HIT = "✕"
 GLYPH_SUNK = "█"
+GLYPH_SUNK_FLAT = "▄"  # 橫放或單格的擊沉船，由 _grid 換上
 GLYPH_UNKNOWN = "·"   # 對方海域還沒打過的格子（U-1a：一開始全空白）
 
 
@@ -51,10 +52,24 @@ def ship_cells(start: int, length: int, horizontal: bool, size: int = BOARD_SIZE
 # ---------- 畫面 ----------
 
 def _grid(glyphs: list[str], size: int = BOARD_SIZE) -> list[str]:
-    """把符號清單畫成帶座標的盤面文字。"""
-    head = "   " + " ".join(chr(ord("A") + c) for c in range(size))
-    rows = [f"{r + 1:<2} " + " ".join(glyphs[r * size:(r + 1) * size]) for r in range(size)]
-    return [head, *rows]
+    """把符號清單畫成帶座標的盤面文字。
+
+    擊沉的船畫成連續的一條：直放用 █（上下本來就相連）；橫放和單格用 ▄，並填滿格子
+    之間的空格。終端機的字高約是字寬的兩倍，橫放用半格高，兩個方向才會差不多粗。
+    船不可相鄰（G-3a），所以相鄰的擊沉格一定屬於同一艘船。
+    """
+    def sunk(r: int, c: int) -> bool:
+        return 0 <= r < size and 0 <= c < size and glyphs[r * size + c] == GLYPH_SUNK
+
+    lines = ["   " + " ".join(chr(ord("A") + c) for c in range(size))]
+    for r in range(size):
+        row = f"{r + 1:<2}"
+        for c in range(size):
+            row += GLYPH_SUNK_FLAT if sunk(r, c - 1) and sunk(r, c) else " "
+            vertical = sunk(r - 1, c) or sunk(r + 1, c)
+            row += GLYPH_SUNK_FLAT if sunk(r, c) and not vertical else glyphs[r * size + c]
+        lines.append(row)
+    return lines
 
 
 def _fleet_text(remaining: list[int]) -> str:
@@ -72,7 +87,7 @@ def render_placement(board: list[int], remaining: list[int],
     # 標題用「【擺船】」而非「【擺船階段】」，五艘全列時顯示寬度 77 欄（<=80）
     lines = [f"【擺船】還沒擺：{_fleet_text(remaining)}"]
     lines += _grid(glyphs, size)
-    lines += ["輸入起點與方向（如 B3 H），或輸入 R 隨機擺放"]
+    lines += ["輸入起點與方向（如 B3 H），或輸入 R 全部重新隨機擺放（已擺的會清掉）"]
     return "\n".join(lines)
 
 
@@ -158,7 +173,7 @@ def ask_placement(remaining: list[int], size: int = BOARD_SIZE, *, validate=None
         sid = todo[0]
         frame = render_placement(_board_from_placements(placements, size), todo, size)
         output_fn(_refresh(frame + (f"\n{msg}" if msg else "")))
-        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：起點＋方向 [B3 H／V；R 隨機] > ").strip()
+        line = input_fn(f"擺 {sid} 號艦（{sid} 格）：起點＋方向 [B3 H／V；R 全部隨機擺放] > ").strip()
         if line.upper() == "R":
             return None
         parts = line.split()
